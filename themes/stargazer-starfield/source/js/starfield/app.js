@@ -847,16 +847,12 @@ async function start() {
     phase = 'reading';
     updateProgress();
     const ready = () => {
+      const isCurrent = () => version === commentMountVersion && reader.open;
+      if (!isCurrent()) return;
       phase = 'reading';
       if (!position) revealArticleFragment(scroller, location.hash);
       updateProgress();
-      const section = readerSlot.querySelector('.article-comments');
-      if (section) loadCommentModule().then(({ mountComments }) => {
-        if (version !== commentMountVersion || !reader.open || !section.isConnected) return;
-        const anchor = position ? '' : location.hash.slice(1);
-        unmountComments = mountComments(section, commentSky.dataset.api,
-          /^(article-comments|comment-[\w-]+)$/.test(anchor) ? anchor : '', { restore: Boolean(position) });
-      }).catch(() => { section.querySelector('[data-comment-status]').textContent = '评论组件暂时无法加载。'; });
+      unmountComments = connectArticleComments(readerSlot, commentSky, { restore: Boolean(position), isCurrent });
     };
     if (changingArticle) {
       // Keep the book, sky and controls steady when only the text changes.
@@ -1787,6 +1783,32 @@ function setText(element, value) {
   if (element.textContent !== value) element.textContent = value;
 }
 
+// The reader and the static fallback use the same article node. A closed
+// thread is complete HTML, so even a direct link needs no client download.
+function connectArticleComments(container, sky, { restore = false, isCurrent = () => true } = {}) {
+  const section = container.querySelector('.article-comments');
+  if (!section || !sky) return;
+  const anchor = restore ? '' : location.hash.match(/^#(article-comments|comment-[\w-]+)$/)?.[1] || '';
+  const form = section.querySelector('form');
+  if (!form) {
+    if (anchor) {
+      section.scrollIntoView({ block: 'nearest' });
+      section.focus({ preventScroll: true });
+    }
+    return;
+  }
+  let unmount;
+  import(sky.dataset.module).then(({ mountComments }) => {
+    if (!isCurrent() || !section.isConnected) return;
+    unmount = mountComments(section, sky.dataset.api, anchor, { restore });
+  }).catch(() => {
+    if (!isCurrent() || !section.isConnected) return;
+    form.hidden = true;
+    section.querySelector('[data-comment-status]').textContent = '评论组件暂时无法加载。';
+  });
+  return () => unmount?.();
+}
+
 function fallback(error) {
   document.dispatchEvent(new Event('starry:fallback'));
   window.starfieldStartup?.fail();
@@ -1801,11 +1823,6 @@ function fallback(error) {
       document.body.append(staticArticle);
     }
     staticArticle.replaceChildren(articleNode);
-    const section = articleNode.querySelector('.article-comments');
-    const sky = document.getElementById('comment-sky');
-    if (section && sky) import(sky.dataset.module).then(({ mountComments }) => {
-      mountComments(section, sky.dataset.api, location.hash.slice(1));
-    }).catch(() => { section.querySelector('[data-comment-status]').textContent = '评论组件暂时无法加载。'; });
     document.getElementById('home-fallback')?.setAttribute('hidden', '');
   }
   document.getElementById('reader')?.open && document.getElementById('reader').close();
@@ -1813,6 +1830,7 @@ function fallback(error) {
   document.body.classList.remove('starry-ready');
   document.getElementById('world').hidden = true;
   document.getElementById('room').hidden = true;
+  if (articleNode) connectArticleComments(articleNode, document.getElementById('comment-sky'));
 }
 
 function pauseEmbeddedMedia() {

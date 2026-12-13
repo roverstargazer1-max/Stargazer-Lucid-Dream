@@ -1,4 +1,4 @@
-/* The reader and Kira share the same typesetting; each surface supplies its own ink. */
+/* Kira keeps its panel. The starfield reader styles its own paper in starry/comments.css. */
 .article-comments {
   --c-ink: var(--kira-text-1, #203558);
   --c-quiet: var(--kira-text-3, #465b78);
@@ -14,17 +14,6 @@
   color: var(--c-ink);
   font: 400 1rem/1.65 var(--sans, system-ui, sans-serif);
   text-align: start;
-}
-#reader .article-comments {
-  --c-ink: var(--paper-ink);
-  --c-quiet: #c4e1ff;
-  --c-accent: #b5f2ff;
-  --c-line: #8bcfff85;
-  --c-rule: #91ceff45;
-  --c-paper: #052e7e99;
-  --c-sheen: #2b93de40;
-  --c-button: #d3f6ff;
-  --c-button-ink: #083772;
 }
 .article-comments *, .article-comments *::before, .article-comments *::after { box-sizing: border-box; }
 .article-comments [hidden] { display: none; }

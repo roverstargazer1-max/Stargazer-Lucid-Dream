@@ -41,9 +41,14 @@
 #reading-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
 #reading-scroll::-webkit-scrollbar-track { background: #1139bf; }
 #reading-scroll::-webkit-scrollbar-thumb { background: #62caff; }
-#reading-content-slot { min-height: 100%; container-type: inline-size; zoom: var(--reader-scale); transition-property: none; }
+#reading-content-slot {
+  /* Stretch the sheet to the space above the footer, even when zoomed out.
+     A viewport height on the article itself would scale with its contents. */
+  display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100%;
+  container-type: inline-size; zoom: var(--reader-scale); transition-property: none;
+}
 #reader .article {
-  max-width: none; min-height: calc(100dvh - 48px); margin: 0; padding: 0 0 var(--space-7);
+  max-width: none; margin: 0; padding: 0 0 var(--space-7);
   display: grid; grid-template-columns: 14% minmax(0, 1fr) 14%; align-content: start;
   background-color: #0862c5;
   background-image: var(--reader-sheet, url('../../images/reader/sheet.webp')), var(--reader-continuation, url('../../images/reader/continuation.webp'));
@@ -110,7 +115,6 @@
 #reader .article-pagination { border-color: var(--panel-line-strong); }
 #reader .article-pagination-link { color: var(--paper-ink); text-decoration: none; }
 #reader .article-pagination-link:is(:hover, :focus-visible) .article-pagination-title { color: var(--accent-cyan); }
-.article-pagination + .article-comments { margin-top: var(--space-3); }
 @media (max-width: 520px) {
   .article-pagination { gap: var(--space-4); }
 }
@@ -169,7 +173,7 @@
 @media (max-width: 760px) {
   #reader { width: 100%; height: 100dvh; }
   #reader .reading-header { top: max(6px, env(safe-area-inset-top)); right: 7px; }
-  #reader .article { grid-template-columns: 11% minmax(0, 1fr) 11%; min-height: 100dvh; padding-bottom: var(--space-6); }
+  #reader .article { grid-template-columns: 11% minmax(0, 1fr) 11%; padding-bottom: var(--space-6); }
   #reader .article > .article-title-banner { padding: 16cqw 18% 6cqw; min-height: 36cqw; }
   #reader h1 { font-size: clamp(18px, 4.6cqw, 27px); }
   #reader .article-meta { font-size: 10px; gap: 4px 8px; margin-bottom: 18px; }

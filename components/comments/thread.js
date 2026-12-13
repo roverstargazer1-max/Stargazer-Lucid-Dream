@@ -47,6 +47,46 @@ export async function meteorComments(api, articles, signal) {
 // cursor on history traversal so a restored reading anchor stays connected.
 const savedThreads = new WeakMap();
 
+// The ruled paper in the reader exposes a counter. Kira uses a plain form.
+function setupPaperDraft(form, counter, signal) {
+  const { comment, nick } = form.elements;
+  const nativeSize = window.CSS?.supports('field-sizing', 'content');
+  function resize() {
+    const top = comment.scrollTop;
+    comment.style.height = 'auto';
+    comment.style.height = comment.scrollHeight + 'px';
+    if (top) comment.scrollTop = top;
+  }
+  function refresh(event) {
+    const ready = String(Boolean(comment.value.trim() && nick.value.trim()));
+    if (form.dataset.ready !== ready) form.dataset.ready = ready;
+    if (event?.target === nick) return;
+    const length = comment.value.length;
+    const text = length ? length + ' / ' + comment.maxLength : '';
+    if (counter.textContent !== text) counter.textContent = text;
+    if (!nativeSize) resize();
+  }
+  form.addEventListener('input', refresh, { signal });
+  if (!nativeSize && window.ResizeObserver) {
+    // Changing the reader scale can rewrap a draft without resizing the window.
+    let width, frame;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width === width) return;
+      width = entry.contentRect.width;
+      // Changing height in the same observation pass can loop in WebKit.
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(resize);
+    });
+    observer.observe(form);
+    signal.addEventListener('abort', () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    }, { once: true });
+  }
+  refresh();
+  return refresh;
+}
+
 export function mountComments(section, api, anchor = '', { restore = false } = {}) {
   const articleId = section.closest('[data-starry-id]').dataset.starryId;
   const form = section.querySelector('form');
@@ -56,6 +96,7 @@ export function mountComments(section, api, anchor = '', { restore = false } = {
   const list = section.querySelector('ol');
   const listStatus = section.querySelector('.comment-list-status');
   const more = section.querySelector('[data-comment-more]');
+  const counter = section.querySelector('[data-comment-length]');
   const controller = new AbortController();
   const { signal } = controller;
   const saved = restore && !anchor && savedThreads.get(section);
@@ -68,6 +109,8 @@ export function mountComments(section, api, anchor = '', { restore = false } = {
   let focusNewPage = false;
   let observer;
   const displayed = resume ? saved.displayed : new Set();
+  if (counter) form.hidden = !api;
+  const refreshDraft = counter && api ? setupPaperDraft(form, counter, signal) : null;
 
   function updateControls() {
     const sending = form.dataset.sending === 'true';
@@ -111,6 +154,7 @@ export function mountComments(section, api, anchor = '', { restore = false } = {
     listRequest?.abort();
     const current = listRequest = new AbortController();
     updateControls();
+    listStatus.classList.remove('sr-only');
     listStatus.textContent = '正在读取评论…';
     try {
       let next = reset || retryFirstPage ? 1 : page + 1;
@@ -123,7 +167,7 @@ export function mountComments(section, api, anchor = '', { restore = false } = {
         if (next === 1) {
           list.replaceChildren();
           displayed.clear();
-          total.hidden = !Number.isInteger(data.count);
+          total.hidden = !Number.isInteger(data.count) || (counter !== null && data.count === 0);
           total.textContent = total.hidden ? '' : data.count + ' 条';
         }
         for (const row of data.data) {
@@ -137,6 +181,10 @@ export function mountComments(section, api, anchor = '', { restore = false } = {
       more.textContent = '查看更多';
       more.hidden = !hasMore;
       listStatus.textContent = displayed.size ? '' : '还没有评论。';
+      if (counter) {
+        form.elements.comment.placeholder = displayed.size ? '读到这里，想说点什么？' : '写下第一条留言…';
+        listStatus.classList.toggle('sr-only', !displayed.size && !pendingAnchor);
+      }
       if (pendingAnchor) {
         const target = document.getElementById(pendingAnchor);
         if (target && list.contains(target)) reveal(target);
@@ -225,7 +273,10 @@ export function mountComments(section, api, anchor = '', { restore = false } = {
         body: JSON.stringify({ nick, comment, url: articleId }),
       });
       if (signal.aborted) return;
-      if (form.elements.comment.value.trim() === comment) form.elements.comment.value = '';
+      if (form.elements.comment.value.trim() === comment) {
+        form.elements.comment.value = '';
+        refreshDraft?.();
+      }
       const pending = saved?.status && saved.status !== 'approved';
       status.textContent = pending ? '留言已提交，等待审核。' : '留言已提交。';
       document.dispatchEvent(new Event('starry:comments-changed'));
