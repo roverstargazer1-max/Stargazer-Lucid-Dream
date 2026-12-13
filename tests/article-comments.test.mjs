@@ -390,6 +390,37 @@ test('history keeps the loaded comment pages and normal visits still refresh the
   assert.equal(section.querySelectorAll('li').length, 1);
 });
 
+test('Back keeps the empty or unavailable notice mounted and the next fresh visit can recheck', async t => {
+  const { win, section, module } = browser(t);
+  const ui = module(thread);
+  let reads = 0;
+  win.fetch = async () => {
+    reads++;
+    return { ok: true, json: async () => ({ data: { data: [], count: 0, totalPages: 0 } }) };
+  };
+  const leave = ui.mountComments(section, endpoint);
+  await flush();
+  const listStatus = section.querySelector('.comment-list-status');
+  assert.equal(listStatus.textContent, '还没有评论。');
+  const empty = listStatus.firstChild;
+  leave();
+  const leaveAgain = ui.mountComments(section, endpoint, '', { restore: true });
+  assert.equal(listStatus.firstChild, empty);
+  assert.equal(reads, 1);
+  leaveAgain();
+  const fresh = ui.mountComments(section, endpoint);
+  await flush();
+  assert.equal(reads, 2);
+  fresh();
+  const disabled = ui.mountComments(section, '');
+  const notice = section.querySelector('[data-comment-status]').firstChild;
+  assert.equal(notice.textContent, '评论服务尚未开放。');
+  disabled();
+  t.after(ui.mountComments(section, '', '', { restore: true }));
+  assert.equal(section.querySelector('[data-comment-status]').firstChild, notice);
+  assert.equal(reads, 2);
+});
+
 test('keyboard pagination focuses the first new comment unless the visitor has moved on', async t => {
   const { win, section, module } = browser(t);
   const pending = Promise.withResolvers();
