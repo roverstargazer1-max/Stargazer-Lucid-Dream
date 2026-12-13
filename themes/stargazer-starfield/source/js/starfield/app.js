@@ -840,13 +840,14 @@ async function start() {
     unmountComments = null;
     document.getElementById('reading-window-title').textContent = `${article.title} · 观星者的清醒梦`;
     if (!reader.open) reader.showModal();
-    reader.focus({ preventScroll: true });
+    // The dialog announces the article. Focusing its entire scroll area on
+    // open also paints a keyboard outline after a tap in WebKit.
+    reader.focus({ preventScroll: true, focusVisible: false });
     restoreReadingPosition(scroller, position);
     phase = 'reading';
     updateProgress();
     const ready = () => {
       phase = 'reading';
-      if (document.activeElement === reader) scroller.focus({ preventScroll: true });
       if (!position) revealArticleFragment(scroller, location.hash);
       updateProgress();
       const section = readerSlot.querySelector('.article-comments');
@@ -1546,6 +1547,19 @@ async function start() {
           event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       void openReaderFromCollection(link.dataset.starryArticleId, link);
+    });
+    reader.addEventListener('keydown', event => {
+      if (event.target !== reader || scroller.inert || event.isComposing || event.defaultPrevented ||
+          event.metaKey || event.ctrlKey || event.altKey) return;
+      // Leave Tab order and editing keys alone. WebKit consumes the first
+      // arrow when focus moves. Subsequent keys go to the scroller natively.
+      const step = event.key === 'ArrowDown' ? 40 : event.key === 'ArrowUp' ? -40 : 0;
+      if (!step && !['PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return;
+      scroller.focus({ preventScroll: true });
+      if (step) {
+        event.preventDefault();
+        scroller.scrollBy({ top: step, behavior: reducedMotion ? 'instant' : 'smooth' });
+      }
     });
     scroller.addEventListener('scroll', updateProgress, { passive: true });
     // Images, fonts and player expansion can change the end position without a scroll.

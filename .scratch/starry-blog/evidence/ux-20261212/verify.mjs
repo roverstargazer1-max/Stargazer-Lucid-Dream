@@ -56,9 +56,12 @@ try {
     const focus = () => page.evaluate(() => document.activeElement.id || document.activeElement.className);
     const click = selector => mobile ? page.locator(selector).first().tap() : page.locator(selector).first().click();
     const press = key => page.keyboard.press(key);
+    check(await focus() === 'reader' && !await scroll.evaluate(el => el.matches(':focus-visible')),
+      'opening an article does not select the entire scroll area');
     if (!mobile) {
       await press('PageDown'); await delay(460);
-      check(await position() > 0, 'PageDown immediately scrolls the article', await focus());
+      check(await position() > 0 && await scroll.evaluate(el => el.matches(':focus-visible')),
+        'PageDown immediately scrolls and identifies the keyboard target', await focus());
     } else {
       const paragraph = page.locator('#reader-content p').filter({ hasText: '主页是一张屋内的插画' }).first();
       await paragraph.evaluate(node => node.scrollIntoView({ block: 'center' }));
@@ -129,6 +132,10 @@ try {
     longThread = true;
     await click('#search-entry'); await openSearch(page);
     await query.fill('SLD-0006'); await click('.search-result'); await openReader(page);
+    check(await focus() === 'reader' && !await scroll.evaluate(el => el.matches(':focus-visible')),
+      'click and touch do not paint a keyboard outline around the sheet');
+    await press('ArrowDown'); await delay(200);
+    check(await focus() === 'reading-scroll' && await position() === 40, 'the first arrow advances a single step');
     await scroll.evaluate(node => { node.scrollTop = node.scrollHeight; });
     if (mobile) await click('[data-comment-more]');
     else {
@@ -153,6 +160,9 @@ try {
     await page.waitForFunction(() => document.activeElement.matches('#article-comments [name="nick"]'));
     const text = page.locator('.comment-form textarea');
     await page.locator('.comment-form input').fill('访客');
+    await text.fill('窗外');
+    await text.press('ArrowLeft'); await text.press('Space');
+    check(await text.inputValue() === '窗 外', 'editing keys stay inside the comment field');
     await text.fill('窗外'); await text.press('Control+Enter');
     await delay(250);
     check(posts === 1 && await text.inputValue() === '', 'a shortcut sends exactly once in the local stub');
