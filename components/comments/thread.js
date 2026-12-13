@@ -43,7 +43,11 @@ export async function meteorComments(api, articles, signal) {
   }])).values()].filter(row => row.excerpt);
 }
 
-export function mountComments(section, api, anchor = '') {
+// The article loader reuses DOM nodes. Keep the exact list and pagination
+// cursor on history traversal so a restored reading anchor stays connected.
+const savedThreads = new WeakMap();
+
+export function mountComments(section, api, anchor = '', { restore = false } = {}) {
   const articleId = section.closest('[data-starry-id]').dataset.starryId;
   const form = section.querySelector('form');
   const submit = form.querySelector('button');
@@ -54,15 +58,27 @@ export function mountComments(section, api, anchor = '') {
   const more = section.querySelector('[data-comment-more]');
   const controller = new AbortController();
   const { signal } = controller;
-  let page = 0;
-  let loading = false;
+  const saved = restore && !anchor && savedThreads.get(section);
+  const resume = saved && saved.api === api && saved.articleId === articleId;
+  savedThreads.delete(section);
+  let page = resume ? saved.page : 0;
+  let listRequest;
   let retryFirstPage = false;
   let pendingAnchor = anchor;
+  let focusNewPage = false;
   let observer;
-  const displayed = new Set();
+  const displayed = resume ? saved.displayed : new Set();
 
-  function reveal(element) {
-    element.scrollIntoView({ block: 'center' });
+  function updateControls() {
+    const sending = form.dataset.sending === 'true';
+    submit.disabled = !api || sending;
+    more.disabled = sending || Boolean(listRequest);
+    form.setAttribute('aria-busy', String(sending));
+    list.setAttribute('aria-busy', String(Boolean(listRequest)));
+  }
+
+  function reveal(element, block = 'center') {
+    element.scrollIntoView({ block });
     element.focus({ preventScroll: true });
   }
 
@@ -90,18 +106,20 @@ export function mountComments(section, api, anchor = '') {
   }
 
   async function load(reset = false) {
-    if (loading || signal.aborted) return;
-    loading = true;
-    more.disabled = true;
-    submit.disabled = true;
+    if (signal.aborted || (listRequest && !reset)) return;
+    // A slow read must neither block writing nor replace the post-submit refresh.
+    listRequest?.abort();
+    const current = listRequest = new AbortController();
+    updateControls();
     listStatus.textContent = '正在读取评论…';
     try {
       let next = reset || retryFirstPage ? 1 : page + 1;
       retryFirstPage = next === 1;
+      const previousLast = next === 1 ? null : list.lastElementChild;
       let hasMore;
       do {
-        const data = await request(api, { path: articleId, page: next, pageSize: 20, sortBy: 'insertedAt_desc' }, { signal });
-        if (signal.aborted) return;
+        const data = await request(api, { path: articleId, page: next, pageSize: 20, sortBy: 'insertedAt_desc' }, { signal: current.signal });
+        if (current.signal.aborted) return;
         if (next === 1) {
           list.replaceChildren();
           displayed.clear();
@@ -124,30 +142,43 @@ export function mountComments(section, api, anchor = '') {
         if (target && list.contains(target)) reveal(target);
         else { listStatus.textContent = '这条评论已不可见。'; reveal(section); }
         pendingAnchor = '';
+      } else if (focusNewPage) {
+        const firstNew = previousLast ? previousLast.nextElementSibling : list.firstElementChild;
+        if (firstNew) {
+          focusNewPage = false;
+          reveal(firstNew, 'nearest');
+        }
       }
     } catch {
-      if (signal.aborted) return;
+      if (current.signal.aborted) return;
       listStatus.textContent = '评论暂时无法加载。';
       more.textContent = '重试';
       more.hidden = false;
     } finally {
-      if (!signal.aborted) {
-        loading = false;
-        more.disabled = false;
-        submit.disabled = form.dataset.sending === 'true';
+      if (listRequest === current) {
+        listRequest = null;
+        if (!signal.aborted) {
+          updateControls();
+          if (focusNewPage && !more.hidden) more.focus({ preventScroll: true });
+          focusNewPage = false;
+        }
       }
     }
   }
 
-  list.replaceChildren();
-  total.hidden = true;
+  if (!resume) {
+    list.replaceChildren();
+    total.hidden = true;
+    more.hidden = true;
+  }
   status.textContent = '';
   listStatus.textContent = '';
-  more.hidden = true;
-  submit.disabled = !api;
   delete form.dataset.sending;
-  if (anchor) section.scrollIntoView({ block: 'start' });
-  if (anchor === 'article-comments') {
+  updateControls();
+  const stopSeeking = () => { pendingAnchor = ''; focusNewPage = false; };
+  if (form.contains(document.activeElement)) stopSeeking();
+  if (pendingAnchor) section.scrollIntoView({ block: 'start' });
+  if (pendingAnchor === 'article-comments') {
     pendingAnchor = '';
     (api ? form.elements.nick : section).focus({ preventScroll: true });
   }
@@ -157,10 +188,24 @@ export function mountComments(section, api, anchor = '') {
     status.textContent = '评论服务尚未开放。';
     return () => {};
   }
-  more.addEventListener('click', () => load(), { signal });
+  // Neither a meteor link nor a page of older comments should pull a reader
+  // back after they have scrolled, pressed a key or focused another control.
+  for (const name of ['wheel', 'touchmove', 'keydown', 'focusin', 'pointerdown']) {
+    document.addEventListener(name, stopSeeking, { signal, passive: true });
+  }
+  form.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.repeat ||
+        event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+    event.preventDefault();
+    if (!submit.disabled) form.requestSubmit(submit);
+  }, { signal });
+  more.addEventListener('click', event => {
+    focusNewPage = event.detail === 0;
+    void load();
+  }, { signal });
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (form.dataset.sending === 'true' || loading) return;
+    if (form.dataset.sending === 'true') return;
     const nick = form.elements.nick.value.trim();
     const comment = form.elements.comment.value.trim();
     if (!nick || !comment) {
@@ -168,10 +213,9 @@ export function mountComments(section, api, anchor = '') {
       (nick ? form.elements.comment : form.elements.nick).focus();
       return;
     }
-    observer?.disconnect();
+    stopSeeking();
     form.dataset.sending = 'true';
-    submit.disabled = true;
-    more.disabled = true;
+    updateControls();
     status.textContent = '正在发表…';
     try {
       const saved = await request(api, {}, {
@@ -183,22 +227,32 @@ export function mountComments(section, api, anchor = '') {
       const pending = saved?.status && saved.status !== 'approved';
       status.textContent = pending ? '留言已提交，等待审核。' : '留言已提交。';
       document.dispatchEvent(new Event('starry:comments-changed'));
-      await load(true);
+      observer?.disconnect();
+      void load(true);
     } catch (err) {
       if (!signal.aborted) status.textContent = err.name === 'TimeoutError'
-        ? '提交结果暂未确认，请刷新查看。' : err.message || '发表失败，请重试。';
+        ? '提交结果暂未确认，请先查看留言列表再重试。'
+        : err.name === 'TypeError' || err.name === 'SyntaxError' ? '暂时无法发表，留言已保留，请稍后重试。'
+        : err.message || '发表失败，请重试。';
     } finally {
-      if (!signal.aborted) { delete form.dataset.sending; submit.disabled = false; more.disabled = false; }
+      if (!signal.aborted) { delete form.dataset.sending; updateControls(); }
     }
   }, { signal });
-  if (anchor || !window.IntersectionObserver) void load();
-  else {
+  if (!resume && (anchor || !window.IntersectionObserver)) void load();
+  else if (!resume) {
     observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) { observer.disconnect(); void load(); }
     }, { rootMargin: '120px' });
     observer.observe(section);
   }
-  return () => { observer?.disconnect(); controller.abort(); };
+  return () => {
+    if (displayed.size && !retryFirstPage && !form.dataset.sending) {
+      savedThreads.set(section, { api, articleId, page, displayed });
+    }
+    observer?.disconnect();
+    controller.abort();
+    listRequest?.abort();
+  };
 }
 
 const legacy = document.querySelector('[data-kira-comments]');

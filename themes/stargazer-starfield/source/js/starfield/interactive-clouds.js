@@ -77,7 +77,7 @@ function sameProjection(previous, camera, settings, w, h) {
     previous.cx === settings.cx && previous.cy === settings.cy && previous.focal === settings.focal;
 }
 
-export function createInteractiveClouds(world, isSoft = () => matchMedia('(prefers-reduced-motion: reduce)').matches) {
+export function createInteractiveClouds(world, isSoft = () => matchMedia('(prefers-reduced-motion: reduce)').matches, onAnimate = () => {}) {
   const clouds = [[-.38, .28, .36, .15], [1.94, .37, .40, .16], [4.18, .42, .44, .18]]
     .map(([azimuth, elevation, width, height], i) => {
       const button = document.createElement('button');
@@ -89,12 +89,13 @@ export function createInteractiveClouds(world, isSoft = () => matchMedia('(prefe
       button.onclick = e => { if (e.detail === 0) activate(cloud); };
       return cloud;
     });
-  let frames = [], hovered = null, blocked = true;
+  let frames = [], hovered = null, blocked = true, fading = false;
   let projection = null, project = null;
 
   function activate(cloud) {
     if (blocked || cloud.age !== null) return;
     cloud.age = 0;
+    onAnimate();
   }
 
   function hit(x, y) {
@@ -110,6 +111,7 @@ export function createInteractiveClouds(world, isSoft = () => matchMedia('(prefe
   }
 
   return {
+    get animating() { return !blocked && (fading || clouds.some(cloud => cloud.age !== null)); },
     hover(x, y, enabled) {
       hovered = enabled ? hit(x, y)?.id : null;
       return hovered !== null && hovered !== undefined;
@@ -124,13 +126,15 @@ export function createInteractiveClouds(world, isSoft = () => matchMedia('(prefe
     update(dt, isBlocked) {
       blocked = isBlocked;
       if (blocked) { hovered = null; return; }
+      fading = false;
       for (const cloud of clouds) {
         if (cloud.age !== null) {
           cloud.age += dt;
           if (cloud.age >= (isSoft() ? .85 : 7)) cloud.age = null;
         }
         const target = hovered === cloud.id || cloud.button.matches(':focus-visible') ? 1 : 0;
-        cloud.hover += (target - cloud.hover) * (1 - Math.exp(-dt * 6));
+        cloud.hover = isSoft() ? target : cloud.hover + (target - cloud.hover) * (1 - Math.exp(-dt * 6));
+        if (Math.abs(target - cloud.hover) > .01) fading = true;
       }
     },
     paint(ctx, w, h, camera, settings) {

@@ -228,3 +228,191 @@ test('comment meteors fade along varied sky paths, follow the camera and retain 
   assert.ok(fading, 'the light fades nearly to zero before the hit target is removed');
   assert.equal(layer.children.length, 0);
 });
+
+test('a slow list cannot block sending, replace a newer list or clear the next draft', async t => {
+  const { win, section, module } = browser(t);
+  const form = section.querySelector('form');
+  const answer = data => ({ ok: true, json: async () => ({ data }) });
+  const delayedList = Promise.withResolvers(), delayedSave = Promise.withResolvers();
+  let reads = 0, sends = 0;
+  win.fetch = async (url, options) => {
+    if (options.method === 'POST') { sends++; return delayedSave.promise; }
+    if (++reads === 1) return delayedList.promise;
+    return answer({ data: [{ objectId: 'latest', nick: '夜航', comment: '第一颗星' }], count: 1, totalPages: 1 });
+  };
+  const unmount = module(thread).mountComments(section, endpoint);
+  t.after(unmount);
+  assert.equal(form.querySelector('button').disabled, false);
+  form.elements.nick.value = '夜航';
+  form.elements.comment.value = '第一颗星';
+  form.requestSubmit();
+  form.requestSubmit();
+  assert.equal(sends, 1);
+  form.elements.comment.value = '第二颗星';
+  delayedSave.resolve(answer({ status: 'approved' }));
+  await flush();
+  delayedList.resolve(answer({ data: [], count: 0, totalPages: 0 }));
+  await flush();
+  assert.equal(form.elements.comment.value, '第二颗星');
+  assert.equal(section.querySelector('li p')?.textContent, '第一颗星');
+  assert.equal(form.querySelector('button').disabled, false);
+});
+
+test('a late comment link never steals focus while the visitor writes', async t => {
+  const { win, section, module } = browser(t);
+  const pending = Promise.withResolvers();
+  win.fetch = async () => pending.promise;
+  const unmount = module(thread).mountComments(section, endpoint, 'comment-early');
+  t.after(unmount);
+  const field = section.querySelector('textarea');
+  field.focus();
+  pending.resolve({ ok: true, json: async () => ({
+    data: { data: [{ objectId: 'early', nick: '星', comment: '正文' }], count: 1, totalPages: 1 },
+  }) });
+  await flush();
+  assert.equal(win.document.activeElement, field);
+  assert.equal(section.querySelector('li')?.id, 'comment-early');
+});
+
+test('failed sends preserve text and can be retried with a shortcut outside IME composition', async t => {
+  const { win, section, module } = browser(t);
+  const form = section.querySelector('form');
+  const field = form.elements.comment;
+  let sent = 0;
+  win.fetch = async (url, options) => {
+    if (options.method === 'POST' && ++sent === 1) throw new TypeError('Failed to fetch');
+    const data = options.method === 'POST' ? { status: 'waiting' } : { data: [], count: 0, totalPages: 0 };
+    return { ok: true, json: async () => ({ data }) };
+  };
+  t.after(module(thread).mountComments(section, endpoint));
+  await flush();
+  form.elements.nick.value = '访客';
+  field.value = '我还在这里';
+  const press = init => field.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...init }));
+  press({});
+  press({ ctrlKey: true, isComposing: true });
+  press({ metaKey: true, repeat: true });
+  assert.equal(sent, 0);
+  press({ ctrlKey: true });
+  await flush();
+  assert.equal(sent, 1);
+  assert.equal(field.value, '我还在这里');
+  assert.match(section.querySelector('[data-comment-status]').textContent, /重试/);
+  press({ metaKey: true });
+  await flush();
+  assert.equal(sent, 2);
+  assert.equal(field.value, '');
+  assert.match(section.querySelector('[data-comment-status]').textContent, /等待审核/);
+});
+
+test('a stationary meteor sleeps between fades, pauses on focus and releases its wake timer', async t => {
+  const { win, module } = browser(t);
+  const layer = win.document.querySelector('#sky');
+  layer.dataset.api = endpoint;
+  const timers = new Map();
+  let now = 0, wakes = 0;
+  win.setTimeout = (fn, ms) => { timers.set(fn, ms); return fn; };
+  win.clearTimeout = fn => timers.delete(fn);
+  win.performance.now = () => now;
+  const width = 900, height = 700;
+  const camera = { x: 0, y: 0, z: 0, yaw: 0, pitch: .55, zoom: 1 };
+  const settings = skyProjection(width, height);
+  const sky = module(meteors).createCommentMeteors({
+    layer, articles: [{ id: 'first', title: '第一篇' }], getSelected: () => null,
+    getScene: () => ({ camera, width, height, settings }), isSoft: () => true,
+    loadModule: async () => ({ meteorComments: async () => [] }), onAnimate: () => wakes++,
+  });
+  const ctx = { save() {}, restore() {}, beginPath() {}, arc() {}, fill() {} };
+  const frame = () => sky.paint(ctx, now, createDomeProjector(camera, settings), width, height);
+  sky.setActive(true);
+  const [spawn] = timers.keys();
+  timers.delete(spawn);
+  await spawn();
+  assert.equal(sky.animating, true);
+  assert.equal(wakes, 1);
+  now = 2000;
+  frame();
+  assert.equal(sky.animating, false);
+  assert.equal(timers.size, 2);
+  const button = layer.querySelector('button');
+  button.dispatchEvent(new win.Event('pointerenter'));
+  now += 10000;
+  frame();
+  assert.equal(timers.size, 1);
+  button.dispatchEvent(new win.Event('pointerleave'));
+  frame();
+  const fade = [...timers.keys()].find(fn => timers.get(fn) === 10300);
+  assert.ok(fade, 'holding the light must preserve its remaining lifetime');
+  now += timers.get(fade);
+  timers.delete(fade);
+  fade();
+  assert.equal(sky.animating, true);
+  assert.equal(wakes, 4);
+  frame();
+  now += 1800;
+  frame();
+  assert.equal(sky.animating, false);
+  assert.ok(!button.isConnected);
+  sky.setActive(false);
+  assert.equal(timers.size, 0);
+});
+
+test('history keeps the loaded comment pages and normal visits still refresh them', async t => {
+  const { win, section, module } = browser(t);
+  const ui = module(thread);
+  const pages = [];
+  win.fetch = async url => {
+    const page = Number(url.searchParams.get('page'));
+    pages.push(page);
+    const data = [{ objectId: String(page), nick: '南枝', comment: '第 ' + page + ' 页' }];
+    return { ok: true, json: async () => ({ data: { data, count: 3, totalPages: 3 } }) };
+  };
+  const leave = ui.mountComments(section, endpoint);
+  const more = section.querySelector('[data-comment-more]');
+  await flush();
+  more.click();
+  await flush();
+  const second = section.querySelector('#comment-2');
+  assert.ok(second);
+  leave();
+  const leaveAgain = ui.mountComments(section, endpoint, '', { restore: true });
+  await flush();
+  assert.equal(section.querySelector('#comment-2'), second, 'the reader anchor must stay connected');
+  assert.deepEqual(pages, [1, 2]);
+  more.click();
+  await flush();
+  assert.deepEqual(pages, [1, 2, 3]);
+  assert.equal(more.hidden, true);
+  leaveAgain();
+  t.after(ui.mountComments(section, endpoint));
+  await flush();
+  assert.deepEqual(pages, [1, 2, 3, 1]);
+  assert.equal(section.querySelectorAll('li').length, 1);
+});
+
+test('keyboard pagination focuses the first new comment unless the visitor has moved on', async t => {
+  const { win, section, module } = browser(t);
+  const pending = Promise.withResolvers();
+  win.fetch = async url => {
+    const page = Number(url.searchParams.get('page'));
+    if (page === 3) await pending.promise;
+    const data = [{ objectId: String(page), nick: '泊舟', comment: String(page) }];
+    return { ok: true, json: async () => ({ data: { data, count: 3, totalPages: 3 } }) };
+  };
+  t.after(module(thread).mountComments(section, endpoint));
+  const more = section.querySelector('[data-comment-more]');
+  await flush();
+  more.focus();
+  more.click();
+  await flush();
+  assert.equal(win.document.activeElement.id, 'comment-2');
+  more.focus();
+  more.click();
+  const field = section.querySelector('textarea');
+  field.focus();
+  pending.resolve();
+  await flush();
+  assert.ok(section.querySelector('#comment-3'));
+  assert.equal(win.document.activeElement, field);
+  assert.equal(win.lastScroll.id, 'comment-2');
+});

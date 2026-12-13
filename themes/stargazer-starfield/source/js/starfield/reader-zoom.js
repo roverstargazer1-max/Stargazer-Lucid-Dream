@@ -1,3 +1,5 @@
+import { captureReadingPosition, restoreReadingPosition } from './reader-navigation.js';
+
 const preference = 'starfield.readerZoomPercent';
 
 export function setupReaderZoom(reader, scroller) {
@@ -23,23 +25,9 @@ export function setupReaderZoom(reader, scroller) {
   apply();
 
   function changeZoom() {
-    const viewport = scroller.getBoundingClientRect();
-    const x = viewport.left + viewport.width / 2;
-    const y = viewport.top + viewport.height / 2;
-    const anchor = document.elementsFromPoint(x, y).find(node => node !== scroller && scroller.contains(node));
-    const before = anchor?.getBoundingClientRect();
-    const fraction = before?.height ? (y - before.top) / before.height : 0;
-    const atTop = scroller.scrollTop <= 1;
-    const atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+    const position = captureReadingPosition(scroller);
     apply();
-    if (atTop) scroller.scrollTop = 0;
-    else if (atEnd) scroller.scrollTop = scroller.scrollHeight;
-    else if (anchor) {
-      // Pin the same part of the paragraph or image as its lines reflow.
-      const after = anchor.getBoundingClientRect();
-      const bounds = scroller.getBoundingClientRect();
-      scroller.scrollTop += after.top + fraction * after.height - (bounds.top + bounds.height / 2);
-    }
+    restoreReadingPosition(scroller, position);
   }
 
   function save() {

@@ -1,3 +1,28 @@
+// The loader reuses the same article nodes. Pin the point halfway down the
+// viewport so returning after a zoom or a rotation still finds the same text.
+export function captureReadingPosition(scroller) {
+  const top = scroller.scrollTop;
+  if (top <= 1) return { top: 0 };
+  if (top + scroller.clientHeight >= scroller.scrollHeight - 1) return { end: true };
+  const viewport = scroller.getBoundingClientRect();
+  const x = viewport.left + viewport.width / 2, y = viewport.top + viewport.height / 2;
+  const anchor = scroller.ownerDocument.elementsFromPoint(x, y).find(node => node !== scroller && scroller.contains(node));
+  const box = anchor?.getBoundingClientRect();
+  return box?.height ? { top, anchor, fraction: (y - box.top) / box.height } : { top };
+}
+
+export function restoreReadingPosition(scroller, position) {
+  if (position?.end) {
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+  } else if (position?.anchor && scroller.contains(position.anchor)) {
+    const box = position.anchor.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    scroller.scrollTop += box.top + position.fraction * box.height - (viewport.top + viewport.height / 2);
+  } else {
+    scroller.scrollTop = position?.top || 0;
+  }
+}
+
 export function revealArticleFragment(scroller, hash) {
   if (!hash) return;
   let id;

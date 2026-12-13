@@ -1,9 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { satellitePlacement } from '../themes/stargazer-starfield/source/js/starfield/friends-satellite.js';
+import { createFriendsSatellite, satellitePlacement } from '../themes/stargazer-starfield/source/js/starfield/friends-satellite.js';
 import { entranceFrame } from '../themes/stargazer-starfield/source/js/starfield/motion.js';
 import { constrainSkyCamera, skyProjection } from '../themes/stargazer-starfield/source/js/starfield/camera-bounds.js';
 import { angles, viewRay } from '../themes/stargazer-starfield/source/js/starfield/dome.js';
+
+test('stars avoid the full satellite touch area without a DOM measurement after each camera update', () => {
+  const entry = { hidden: true, style: { setProperty() {} }, dataset: {}, querySelectorAll: () => [] };
+  const satellite = createFriendsSatellite(entry);
+  const camera = constrainSkyCamera(entranceFrame(2300, .78), 375, 812);
+  const bounds = satellite.update(camera, 375, 812, true);
+  const x = parseFloat(entry.style.left), y = parseFloat(entry.style.top);
+  const w = parseFloat(entry.style.width), h = parseFloat(entry.style.height);
+  assert.ok(w >= 44 && h >= 44);
+  assert.deepEqual(bounds, { left: x - w / 2, right: x + w / 2, top: y - h / 2, bottom: y + h / 2 });
+  assert.equal(satellite.update(camera, 375, 812, true), bounds);
+  assert.equal(satellite.update(camera, 375, 812, false), undefined);
+  assert.equal(entry.hidden, true);
+  assert.equal(satellite.update(camera, 375, 812, true), bounds);
+  assert.equal(entry.hidden, false);
+  assert.notEqual(satellite.update({ ...camera, yaw: camera.yaw + .1 }, 375, 812, true).left, bounds.left);
+});
 
 test('looking up reveals the satellite below the dome across desktop, portrait and short landscape views', () => {
   for (const [width, height] of [[1280, 720], [375, 812], [320, 740], [723, 853], [844, 390]]) {

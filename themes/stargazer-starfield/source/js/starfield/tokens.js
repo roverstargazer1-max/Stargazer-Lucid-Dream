@@ -88,9 +88,7 @@ export function staggerDelay(index, step = STAGGER_STEP) {
   return Math.min(index, STAGGER_MAX) * step;
 }
 
-export const ENTRANCE = { passage: 2857, turnStart: 0, duration: 2857, turn: Math.PI / 3, clarify: 593, clear: 2679, retreat: 2857 };
+export const ENTRANCE = { passage: 2300, turnStart: 0, duration: 2300, turn: Math.PI / 3, clarify: 480, clear: 2160, retreat: 1900 };
 export const PREVIEW = { duration: 1100, clear: 950 };
-// Mode switches and dock returns move the whole sky, so they use the scene
-// duration rather than a one-off 1800ms.
-export const TRAVEL_SCENE = 1800;
+export const TRAVEL_SCENE = 1300;
 export const TRAVEL_QUICK = 220;

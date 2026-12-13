@@ -3,19 +3,19 @@ import { createInteractiveClouds, prepareInteractiveClouds } from './interactive
 import { createRoom, paintCloudVeil, paintPaintedSky, paintPaintedStar, preparePaintedScene } from './painted.js';
 import { HOME_ELEVATION, MIN_SKY_ZOOM, clamp, domeDestination, direction, domePosition, projectDome, createDomeProjector } from './dome.js';
 import { createStarMotion, ENTRANCE, entranceFrame, returnFrame, smooth } from './motion.js';
-import { approach } from './tokens.js';
+import { approach, TRAVEL_QUICK, TRAVEL_SCENE } from './tokens.js';
 import { dockTarget } from './experience.js';
 import { buildPaths, buildTimePaths, clipSegment, crosses } from './navigation.js';
 import { createEdgeGuide } from './edge-guide.js';
 import { createRenderBudget } from './render-budget.js';
 import { setRenderQuality } from './dome-renderer.js';
-import { isStarReachable, starLabelPlacement } from './star-targets.js';
+import { createStarObstacles, isStarReachable, starLabelPlacement } from './star-targets.js';
 import { createObservationPanel } from './observation.js';
 import { createPolyhedron } from './polyhedron.js';
 import { createSilhouetteWalker } from './silhouette-walker.js';
 import { readingProgress } from './reading-progress.js';
 import { setupReaderZoom } from './reader-zoom.js';
-import { createPageIdentity, revealArticleFragment } from './reader-navigation.js';
+import { captureReadingPosition, restoreReadingPosition, createPageIdentity, revealArticleFragment } from './reader-navigation.js';
 import { constrainSkyCamera, skyProjection } from './camera-bounds.js';
 import { createArticleSearch } from './search.js';
 import { prepareReaderArt } from './reader-art.js';
@@ -58,12 +58,12 @@ async function start() {
   const readDirect = document.getElementById('read-direct-link');
   const controls = document.getElementById('exploration-controls');
   const friendsSatellite = createFriendsSatellite(document.getElementById('friends-satellite'));
+  const starObstacles = createStarObstacles(invalidateSky);
   const prepareSkyFurniture = () => Promise.all([
     '.masthead', '.sky-polyhedron', '#exploration-controls', '#search-entry',
   ].map(selector => prepareImages(document.querySelector(selector))));
-  // The homepage needs these controls for the first window crossing. A direct
-  // reader or collection only needs them when it gives way to exploration.
-  const furnitureReady = startsOutside ? null : settleWithin(prepareSkyFurniture());
+  // The window can open as soon as the sky is ready. Its hidden controls have
+  // the whole passage to load and never gate the first interaction.
   function prepareDirectExit() {
     if (!roomImage?.dataset.roomSrc) return;
     roomImage.src = roomImage.dataset.roomSrc;
@@ -104,8 +104,8 @@ async function start() {
   let observationArtWarmup = null;
   const observationReadyIds = new Set();
   const observationPendingIds = new Set();
-  let observationPreparationVersion = 0;
   let selected = null;
+  let keyboardSelection = null;
   let mode = isDirectCollection ? collectionMode : 'relation';
   let phase = 'idle';
   let travel = null;
@@ -129,6 +129,11 @@ async function start() {
   let readerTrigger = null;
   let internalArticleHistory = false;
   let readerPath = '', readerDepth = 0;
+  // Different visits to the same article have independent positions. Keep DOM
+  // references in this document only, never in history.state or local storage.
+  let readerVisit = 0, visitSequence = 0;
+  const readingPositions = new Map();
+  let readingPositionTimer, reflowPosition;
   let historyNavigationVersion = 0;
   let directCloseInProgress = false;
   let collectionOpen = isDirectCollection;
@@ -162,7 +167,7 @@ async function start() {
   let gestureMoved = false;
   let multiTouch = false;
   let previousPinch = 0;
-  let ambient = { x: 0, y: 0, targetX: 0, targetY: 0, seconds: 0 };
+  let ambientSeconds = 0, nextPulse = 0, starEasing = false;
 
   const indexUrl = new URL(body.dataset.starryIndex, location.origin);
   // All three resources are needed for the first sky frame and are independent.
@@ -217,10 +222,9 @@ async function start() {
   }
 
   resize();
-  await furnitureReady;
   if (window.starfieldStartup?.failed) return;
-  clouds = createInteractiveClouds(world, () => reducedMotion || !renderBudget.current.ambientMotion);
-  starMotion = createStarMotion({ preview, reader, scroller, isSoft: () => reducedMotion });
+  clouds = createInteractiveClouds(world, () => reducedMotion || !renderBudget.current.ambientMotion, invalidateSky);
+  starMotion = createStarMotion({ preview, reader, scroller, isSoft: () => reducedMotion, onAnimate: scheduleFrame });
 
   if (isDirectEntry) {
     selected = article.id;
@@ -235,10 +239,10 @@ async function start() {
     prepareEnter() {
       // Warm article art only on an explicit intent to leave the room.
       void prepareObservationArt();
-      return settleWithin(prepareSkyFurniture(), 800);
+      void prepareSkyFurniture();
     },
     startOutside: isDirectEntry || isDirectCollection,
-    onEnter(startTime) {
+    onEnter() {
       scheduleFrame();
       friendsSatellite.prepare();
       // Explicitly leaving the room is the first intent to explore/read. Use
@@ -249,22 +253,14 @@ async function start() {
       void articleSearch?.prepare();
       const first = entryFrame(0);
       camera = { ...first };
-      if (reducedMotion) arrival = null;
-      else arrival = { start: startTime };
+      arrival = true;
       phase = 'entering';
       body.dataset.arrival = 'passage';
     },
     onProgress(progress) {
-      if (!reducedMotion) return;
-      const from = entryFrame(0);
-      const to = entryFrame(ENTRANCE.duration);
-      camera = interpolate(from, to, smooth(progress));
+      camera = entryFrame(progress * ENTRANCE.duration);
     },
-    onEntered() {
-      if (reducedMotion || !arrival) finishArrival();
-      else phase = 'arriving';
-      updateUI();
-    },
+    onEntered: finishArrival,
     onReturnStart() {
       scheduleFrame();
       retreatCamera = { ...camera };
@@ -297,8 +293,9 @@ async function start() {
     },
     onMotion(value) {
       restingFrameDrawn = false;
-      scheduleFrame();
+      invalidateSky();
       reducedMotion = value;
+      if (value) layoutMorph = null;
     },
   });
 
@@ -327,7 +324,7 @@ async function start() {
   commentMeteors = createCommentMeteors({
     layer: commentSky, articles: articles.filter(item => item.comments !== false), getSelected: () => selected, isSoft: () => reducedMotion || readingMotionPreference.matches,
     getScene: () => ({ camera, width, height, settings: projectionSettings() }),
-    loadModule: loadCommentModule, open: openMeteorComment,
+    loadModule: loadCommentModule, open: openMeteorComment, onAnimate: invalidateSky,
   });
   wireControls();
   for (const name of ['starry:journal', 'starry:friends']) {
@@ -335,7 +332,7 @@ async function start() {
       syncMeteors();
       if (event.detail.open) { interrupt(); pointers.clear(); press = null; labelPointer = null; }
       restingFrameDrawn = false;
-      scheduleFrame();
+      invalidateSky();
     });
   }
   updateUI();
@@ -353,9 +350,14 @@ async function start() {
     if (animationStarted && !document.hidden && frameRequest === null) frameRequest = requestAnimationFrame(animate);
   }
 
+  function invalidateSky() {
+    nextPulse = 0;
+    scheduleFrame();
+  }
+
   function resize() {
     restingFrameDrawn = false;
-    scheduleFrame();
+    starObstacles.invalidate();
     width = innerWidth;
     height = innerHeight;
     applyRenderQuality();
@@ -374,6 +376,7 @@ async function start() {
   function applyRenderQuality() {
     const quality = renderBudget.current;
     restingFrameDrawn = false;
+    nextPulse = 0;
     body.dataset.renderQuality = quality.tier;
     body.dataset.roomBlur = quality.roomBlur ? 'on' : 'off';
     setRenderQuality(quality.environmentRatioCap);
@@ -425,9 +428,9 @@ async function start() {
     const end = layoutPosition(targetArticle, layout);
     if (!layoutMorph || layout !== layoutMorph.to || reducedMotion) return end;
     const order = layoutMorph.order.get(targetArticle.id) || 0;
-    const t = clamp((performance.now() - layoutMorph.start - order * 260) / (layoutMorph.duration - 260), 0, 1);
+    const t = clamp((layoutMorph.elapsed - order * 180) / (layoutMorph.duration - 180), 0, 1);
     if (t >= 1) return end;
-    const start = layoutPosition(targetArticle, layoutMorph.from);
+    const start = layoutMorph.from.get(targetArticle.id);
     const k = smooth(t), ra = Math.hypot(start.x, start.y, start.z), rb = Math.hypot(end.x, end.y, end.z);
     const dot = clamp((start.x * end.x + start.y * end.y + start.z * end.z) / (ra * rb), -1, 1), w = Math.acos(dot);
     if (w < 1e-4) return end;
@@ -456,11 +459,17 @@ async function start() {
   function destination(targetArticle, layout = mode) {
     const settings = projectionSettings();
     const baseFocal = settings.focal / (camera.zoom || 1);
+    // The first reveal waits for the glyphs. Measure its actual responsive
+    // footprint now, before the camera starts, without showing an empty panel.
+    const hidden = preview.hidden;
+    if (hidden) preview.hidden = false;
+    const bounds = preview.getBoundingClientRect();
+    if (hidden) preview.hidden = true;
     return constrainSkyCamera(domeDestination(layoutPosition(targetArticle, layout), camera, {
       cx: settings.cx,
       cy: settings.cy,
       focal: baseFocal * 1.55,
-    }, dockTarget(width, height, preview.getBoundingClientRect())), width, height);
+    }, dockTarget(width, height, bounds)), width, height);
   }
 
   function seedDockHistory(layout, cameraState, selectedArticleId) {
@@ -520,6 +529,7 @@ async function start() {
 
   function closeCollectionPanel(pushHistory = true) {
     if (!collectionDialog.open) return;
+    readerRequestVersion++;
     prepareDirectExit();
     collectionOpen = false;
     collectionDialog.close();
@@ -543,7 +553,7 @@ async function start() {
       target.append(label);
       // Pointer taps and drags share the world's gesture path. Native keyboard
       // activation still addresses the focused star directly.
-      target.addEventListener('click', event => { if (event.detail === 0) activateStar(item.id); });
+      target.addEventListener('click', event => { if (event.detail === 0) activateStar(item.id, true); });
       targetLayer.append(target);
       starTargets.set(item.id, target);
     }
@@ -561,10 +571,10 @@ async function start() {
 
   function prepareObservationArticle(targetArticle) {
     const id = targetArticle.id;
+    // The decoded art is cached per article, the date and ID share one panel.
+    const glyphsReady = observationPanel.update(targetArticle);
     if (observationReadyIds.has(id) || observationPendingIds.has(id)) return;
     observationPendingIds.add(id);
-    const version = ++observationPreparationVersion;
-    const glyphsReady = observationPanel.update(targetArticle);
     const preparation = Promise.allSettled([
       prepareObservationArt(),
       prepareImages(readButton, 'high'),
@@ -574,7 +584,7 @@ async function start() {
     void settleWithin(preparation, 1200).then(() => {
       observationPendingIds.delete(id);
       observationReadyIds.add(id);
-      if (version === observationPreparationVersion && selected === id && article?.id === id && !reader.open && !collectionOpen && !articleSearch?.isOpen) updateUI();
+      if (selected === id && article?.id === id && !reader.open && !collectionOpen && !articleSearch?.isOpen) updateUI();
     });
   }
 
@@ -609,7 +619,7 @@ async function start() {
   function updateUI() {
     if (body.classList.contains('starry-ready')) syncPageIdentity(reader.open && article, collectionOpen);
     syncMeteors();
-    scheduleFrame();
+    starObstacles.invalidate();
     const isSelected = Boolean(article && selected === article.id);
     const shouldPreparePreview = isSelected && (animationStarted || !isDirectEntry) && !reader.open && !collectionOpen && !articleSearch?.isOpen;
     preview.hidden = !shouldPreparePreview || !observationReadyIds.has(article.id);
@@ -631,6 +641,12 @@ async function start() {
     readButton.setAttribute('aria-busy', String(phase === 'loading'));
     readDirect.hidden = !isSelected || phase !== 'settled' || !readError;
     readButton.disabled = !isSelected || phase !== 'settled' || reader.open;
+    if (keyboardSelection && keyboardSelection === selected && !readButton.disabled && !preview.hidden) {
+      if (document.activeElement === starTargets.get(selected) || document.activeElement === body) {
+        readButton.focus({ preventScroll: true });
+      }
+      keyboardSelection = null;
+    }
     for (const [id, target] of starTargets) {
       const item = articleById.get(id);
       const active = selected === id;
@@ -646,7 +662,7 @@ async function start() {
     document.getElementById('announcement').textContent = message;
   }
 
-  function activateStar(id) {
+  function activateStar(id, keyboard = false) {
     if (reader.open || arrival || roomScene?.active) return;
     const targetArticle = articleById.get(id);
     if (!targetArticle) return;
@@ -656,7 +672,20 @@ async function start() {
       return;
     }
     article = targetArticle;
+    keyboardSelection = keyboard ? id : null;
     beginApproach(id);
+  }
+
+  function deselectStar() {
+    const target = starTargets.get(selected);
+    const restoreFocus = preview.contains(document.activeElement);
+    interrupt();
+    keyboardSelection = null;
+    selected = null;
+    phase = 'idle';
+    starMotion.clearSelection();
+    updateUI();
+    if (restoreFocus) (target && !target.hidden ? target : homeButton).focus({ preventScroll: true });
   }
 
   function beginApproach(id, kind = 'selection') {
@@ -679,6 +708,7 @@ async function start() {
 
   function interrupt() {
     if (!travel && phase !== 'loading') return;
+    keyboardSelection = null;
     travel = null;
     readerRequestVersion++;
     readError = '';
@@ -719,10 +749,11 @@ async function start() {
     if (!collectionOpen || reader.open) return;
     const targetArticle = articleById.get(id);
     if (!targetArticle) return;
+    const version = ++readerRequestVersion;
     void prepareReaderArt(targetArticle.title, 'high');
     try {
       const node = await articleLoader.load(targetArticle);
-      if (!collectionOpen || reader.open || !node) return;
+      if (version !== readerRequestVersion || !collectionOpen || reader.open || !node) return;
       readingSnapshot = {
         camera: { ...camera },
         selected,
@@ -747,6 +778,7 @@ async function start() {
       window.blogThemeSwitch?.refresh();
       showReader(project(positionOf(targetArticle)));
     } catch (error) {
+      if (version !== readerRequestVersion || !collectionOpen) return;
       announce('这篇文章暂时无法加载；仍停留在当前清单与地址。');
       console.warn(`Collection article "${id}" could not be opened.`, error);
     }
@@ -761,7 +793,6 @@ async function start() {
       const [node] = await Promise.all([articleLoader.load(targetArticle), departure]);
       if (!canOpen() || !articleSearch.isOpen || reader.open || !node) return false;
       readingSnapshot = { camera: { ...camera }, selected, articleId: article?.id, phase, mode, searchOpen: true };
-      readerTrigger = trigger;
       const rect = trigger.getBoundingClientRect();
       articleSearch.suspend();
       article = targetArticle; selected = id;
@@ -784,32 +815,53 @@ async function start() {
     showReader(project(positionOf(article)));
   }
 
+  function rememberReadingPosition() {
+    clearTimeout(readingPositionTimer);
+    reflowPosition = null;
+    if (readerVisit && reader.open && phase === 'reading' && !reader.dataset.motion) {
+      readingPositions.set(readerVisit, captureReadingPosition(scroller));
+    }
+  }
+
   function showReader(origin) {
+    clearTimeout(readingPositionTimer);
+    reflowPosition = null;
     const version = ++commentMountVersion;
+    const changingArticle = reader.open && body.dataset.reading === 'open';
     readerPath = location.pathname;
     readerDepth = history.state?.starryReaderDepth ?? (internalArticleHistory ? 1 : 0);
+    readerVisit = history.state?.starryVisit;
+    if (!readerVisit) {
+      readerVisit = ++visitSequence;
+      history.replaceState({ ...history.state, starryVisit: readerVisit }, '', location.href);
+    }
+    const position = readingPositions.get(readerVisit);
     unmountComments?.();
     unmountComments = null;
     document.getElementById('reading-window-title').textContent = `${article.title} · 观星者的清醒梦`;
     if (!reader.open) reader.showModal();
-    scroller.scrollTop = 0;
-    journey.style.setProperty('--reading-fraction', 0);
-    journey.setAttribute('aria-valuenow', '0');
-    setText(document.getElementById('reading-progress'), '0%');
+    reader.focus({ preventScroll: true });
+    restoreReadingPosition(scroller, position);
     phase = 'reading';
-    starMotion.open(origin, () => {
+    updateProgress();
+    const ready = () => {
       phase = 'reading';
-      revealArticleFragment(scroller, location.hash);
+      if (document.activeElement === reader) scroller.focus({ preventScroll: true });
+      if (!position) revealArticleFragment(scroller, location.hash);
       updateProgress();
       const section = readerSlot.querySelector('.article-comments');
       if (section) loadCommentModule().then(({ mountComments }) => {
         if (version !== commentMountVersion || !reader.open || !section.isConnected) return;
-        const anchor = location.hash.slice(1);
+        const anchor = position ? '' : location.hash.slice(1);
         unmountComments = mountComments(section, commentSky.dataset.api,
-          /^(article-comments|comment-[\w-]+)$/.test(anchor) ? anchor : '');
+          /^(article-comments|comment-[\w-]+)$/.test(anchor) ? anchor : '', { restore: Boolean(position) });
       }).catch(() => { section.querySelector('[data-comment-status]').textContent = '评论组件暂时无法加载。'; });
-    });
-    document.getElementById('close-reader').focus({ preventScroll: true });
+    };
+    if (changingArticle) {
+      // Keep the book, sky and controls steady when only the text changes.
+      if (!reducedMotion) readerSlot.animate([{ opacity: .72 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+      ready();
+    } else starMotion.open(origin, ready);
     updateUI();
   }
 
@@ -834,7 +886,7 @@ async function start() {
   }
 
   function closeReaderThroughHistory() {
-    if (!reader.open || !internalArticleHistory) return;
+    if (!reader.open || !internalArticleHistory || phase === 'closing') return;
     historyNavigationVersion += 1;
     if (isDirectEntry && !readingSnapshot) {
       closeReaderFromDirect();
@@ -845,6 +897,7 @@ async function start() {
 
   function closeReaderAfterPop() {
     if (!reader.open) return;
+    rememberReadingPosition();
     historyNavigationVersion += 1;
     pauseEmbeddedMedia();
     const returnToCollection = Boolean(readingSnapshot?.collectionOpen);
@@ -874,7 +927,7 @@ async function start() {
       const target = returnToCollection && collectionTrigger?.isConnected
         ? collectionTrigger
         : readerTrigger?.isConnected ? readerTrigger : starTargets.get(selected);
-      target?.focus({ preventScroll: true });
+      if (!returnToSearch) target?.focus({ preventScroll: true });
       readerTrigger = null;
     }, project(positionOf(article)));
   }
@@ -907,10 +960,7 @@ async function start() {
         collectionOpen: openingFromCollection,
         searchOpen: openingFromSearch,
       };
-      if (openingFromSearch) {
-        readerTrigger = document.activeElement;
-        articleSearch.suspend();
-      }
+      if (openingFromSearch) articleSearch.suspend();
       if (openingFromCollection) {
         collectionTrigger = activeCollectionTrigger || collectionTrigger;
         readerTrigger = collectionTrigger;
@@ -918,7 +968,10 @@ async function start() {
         collectionDialog.close();
       }
       // Pause embedded native media only after the history request succeeds and stays current.
-      if (reader.open) pauseEmbeddedMedia();
+      if (reader.open) {
+        rememberReadingPosition();
+        pauseEmbeddedMedia();
+      }
       article = targetArticle;
       selected = id;
       phase = 'reading';
@@ -981,8 +1034,10 @@ async function start() {
     const defaultArticle = defaultArticleForMode(nextMode);
     if (!defaultArticle) return;
     interrupt();
-    layoutMorph = {
-      from: mode, to: nextMode, start: performance.now(), duration: 1500,
+    // Retarget a rapid second toggle from the stars' actual in-flight positions.
+    layoutMorph = reducedMotion ? null : {
+      from: new Map(articles.map(item => [item.id, positionOf(item)])),
+      to: nextMode, start: performance.now(), elapsed: 0, duration: TRAVEL_SCENE,
       order: new Map(articles.map((item, i) => [item.id, (i * .618) % 1])),
     };
     mode = nextMode;
@@ -997,6 +1052,7 @@ async function start() {
     if (selectedArticle) {
       article = selectedArticle;
       beginApproach(selectedArticle.id, 'mode-switch');
+      if (layoutMorph) layoutMorph.duration = travel.duration;
       return;
     }
     selected = null;
@@ -1004,7 +1060,7 @@ async function start() {
     starMotion.clearSelection();
     travel = {
       from: { ...camera }, to: baseline, start: performance.now(),
-      duration: reducedMotion ? 220 : 1800, kind: 'mode-start',
+      duration: reducedMotion ? TRAVEL_QUICK : TRAVEL_SCENE, kind: 'mode-start',
       targetArticleId: targetArticle.id, layout: mode,
     };
     updateUI();
@@ -1025,7 +1081,7 @@ async function start() {
     if (selected && article) updateUI();
     travel = {
       from: { ...camera }, to: { ...stop.camera }, start: performance.now(),
-      duration: reducedMotion ? 220 : 1800, kind: 'return', layout: mode,
+      duration: reducedMotion ? TRAVEL_QUICK : TRAVEL_SCENE, kind: 'return', layout: mode,
       targetArticleId: selected, returnIndex: previousIndex,
     };
     updateUI();
@@ -1068,14 +1124,6 @@ async function start() {
     homeButton.focus({ preventScroll: true });
   }
 
-  function updateArrival(now) {
-    if (!arrival) return;
-    const frame = entryFrame(now - arrival.start);
-    camera = { x: frame.x, y: frame.y, z: frame.z, yaw: frame.yaw, pitch: frame.pitch, zoom: frame.zoom };
-    if (body.dataset.arrival !== frame.stage) body.dataset.arrival = frame.stage;
-    if (frame.done) finishArrival();
-  }
-
   function preflightRenderer() {
     // A single static preflight only warms cache hits. Exercise both changing
     // scenery passes before the first click needs their Canvas texture copies.
@@ -1102,19 +1150,18 @@ async function start() {
 
   function drawScene(now) {
     ctx.clearRect(0, 0, width, height);
-    const seconds = reducedMotion || !renderBudget.current.ambientMotion ? null : ambient.seconds;
+    const seconds = reducedMotion || !renderBudget.current.ambientMotion ? null : ambientSeconds;
     const settings = projectionSettings();
     const projectStar = createDomeProjector(camera, settings);
-    paintPaintedSky(ctx, width, height, camera, settings, { x: ambient.x, y: ambient.y, seconds, clarity: 1, backgroundStride: renderBudget.current.backgroundStride });
+    paintPaintedSky(ctx, width, height, camera, settings, { clarity: 1, backgroundStride: renderBudget.current.backgroundStride });
     if (animationStarted && body.dataset.domeRenderer !== 'webgl') throw new Error('The starfield renderer stopped being available.');
     visibleStars.clear();
     projectedStars.clear();
     const showStars = !roomScene?.active && !arrival;
-    friendsSatellite.update(camera, width, height, showStars && !selected && !reader.open && !articleSearch?.isOpen && !collectionOpen);
+    const satellite = friendsSatellite.update(camera, width, height, showStars && !selected && !reader.open && !articleSearch?.isOpen && !collectionOpen);
     // Titles and navigation are hidden for the whole passage. Measuring their
     // obstacles after camera style writes otherwise forces layout on every frame.
-    const obstacles = showStars ? [...document.querySelectorAll('.masthead a, #exploration-controls:not([hidden]), #exploration-controls:not([hidden]) .mode-switch, #preview:not([hidden]), #signal-egg:not([hidden]), #search-entry:not([hidden]), .friends-entry-sky, .journal-sky-entry')]
-      .map(element => element.getBoundingClientRect()).filter(rect => rect.width && rect.height) : [];
+    const obstacles = showStars ? starObstacles.read(satellite) : [];
     for (const item of articles) {
       const target = starTargets.get(item.id);
       const projected = projectStar(positionOf(item));
@@ -1143,7 +1190,8 @@ async function start() {
         label.style.maxWidth = `${placement.maxWidth}px`;
       }
     }
-    drawNavigationGuides();
+    drawNavigationGuides(obstacles);
+    starEasing = false;
     const easeDt = Math.min(.05, (now - lastFrame) / 1000 || 0);
     for (const item of articles) {
       const point = (showStars ? visibleStars : projectedStars).get(item.id);
@@ -1156,6 +1204,7 @@ async function start() {
       const lockTarget = showStars && selected === item.id && phase === 'settled' && !reader.open ? 1 : 0;
       state.hover = reducedMotion ? hoverTarget : approach(state.hover, hoverTarget, easeDt, hoverTarget ? 70 : 110);
       state.lock = reducedMotion ? lockTarget : approach(state.lock, lockTarget, easeDt, lockTarget ? 120 : 80);
+      if (Math.abs(hoverTarget - state.hover) > .01 || Math.abs(lockTarget - state.lock) > .01) starEasing = true;
       starEase.set(item.id, state);
       if (!point) continue;
       paintPaintedStar(ctx, point.x, point.y, item.id, {
@@ -1174,7 +1223,7 @@ async function start() {
     clouds?.paint(ctx, width, height, camera, settings);
   }
 
-  function drawNavigationGuides() {
+  function drawNavigationGuides(obstacles) {
     if (roomScene?.active || arrival || reader.open || collectionOpen || articleSearch?.isOpen) {
       edgeGuide.present(null);
       return;
@@ -1213,7 +1262,6 @@ async function start() {
       edgeGuide.present(null);
       return;
     }
-    const obstacles = [...document.querySelectorAll('#world nav,#world nav .mode-switch,#world header,#preview,.signal-egg,#search-entry,.friends-entry-sky,.journal-sky-entry')].filter(el => !el.hidden).map(el => el.getBoundingClientRect());
     const { x, y } = hint.point;
     const obstructed = obstacles.some(rect => x + 24 > rect.left && x - 24 < rect.right && y + 24 > rect.top && y - 24 < rect.bottom);
     edgeGuide.present(obstructed ? null : { left: x + 'px', top: y + 'px', articleId: hint.id });
@@ -1248,8 +1296,8 @@ async function start() {
       if (restingFrameDrawn && reader.open && body.dataset.reading === 'open' &&
           !arrival && !travel && !meteors.length && !foregroundQualityPending && !renderQualityPending) {
         readingWalker.render(now, phase === 'reading' && !readingMotionPreference.matches);
-        lastFrame = now;
-        scheduleFrame();
+        lastFrame = readingMotionPreference.matches ? 0 : now;
+        if (!readingMotionPreference.matches) scheduleFrame();
         return;
       }
       const renderStart = performance.now();
@@ -1257,10 +1305,19 @@ async function start() {
         applyRenderQuality();
         renderQualityPending = false;
       }
+      roomScene.tick(now);
+      if (layoutMorph) {
+        layoutMorph.elapsed = now - layoutMorph.start;
+        if (layoutMorph.elapsed >= layoutMorph.duration) layoutMorph = null;
+      }
       if (travel) {
         const currentTravel = travel;
-        const t = Math.min(1, (now - currentTravel.start) / currentTravel.duration);
-        camera = interpolate(currentTravel.from, currentTravel.to, smooth(t));
+        // A newly enabled preference should settle the old pan. Replaying
+        // its first half as a short transition would jump back to the start.
+        const t = reducedMotion && currentTravel.duration > TRAVEL_QUICK
+          ? 1 : Math.min(1, (now - currentTravel.start) / currentTravel.duration);
+        camera = reducedMotion ? (t >= .5 ? currentTravel.to : currentTravel.from)
+          : interpolate(currentTravel.from, currentTravel.to, smooth(t));
         if (currentTravel.kind === 'selection' || currentTravel.kind === 'mode-switch') starMotion.setApproach(t);
         if (t >= 1) {
           travel = null;
@@ -1280,24 +1337,32 @@ async function start() {
           }
         }
       }
-      updateArrival(now);
       if (!roomScene?.active && !arrival) limitCamera();
       if (foregroundQualityPending && !cameraIsMoving()) applyRenderQuality();
       const delta = lastFrame ? Math.min(50, now - lastFrame) : 16;
       const moving = lastCamera && (Math.abs(camera.yaw - lastCamera.yaw) + Math.abs(camera.pitch - lastCamera.pitch) + Math.abs(camera.zoom - lastCamera.zoom) > .01);
-      lineOpacity += ((moving || travel || pointers.size ? 0 : 1) - lineOpacity) * Math.min(1, delta / (moving ? 100 : 380));
+      if (reducedMotion) lineOpacity = travel || pointers.size ? 0 : 1;
+      else lineOpacity += ((moving || travel || pointers.size ? 0 : 1) - lineOpacity) * Math.min(1, delta / (moving ? 100 : 380));
+      if (lineOpacity > .995) lineOpacity = 1;
       lastCamera = { ...camera };
       const surfaceOpen = body.dataset.journalOpen === 'true' || body.dataset.friendsOpen === 'true';
-      if (!reader.open && !egg.open && !surfaceOpen && !roomScene?.active && !articleSearch?.isOpen && !reducedMotion) ambient.seconds += delta / 1000;
-      ambient.x += (ambient.targetX - ambient.x) * .035;
-      ambient.y += (ambient.targetY - ambient.y) * .035;
+      if (!reader.open && !collectionOpen && !egg.open && !surfaceOpen && !roomScene?.active && !articleSearch?.isOpen && !reducedMotion) ambientSeconds += delta / 1000;
       // Sky/cloud motion already pauses at the window and while reading. Keep
       // that frame until a resize, transition or meteor changes it. CSS micro-motion continues.
       const staticScene = !travel && !arrival && !meteors.length &&
-        (surfaceOpen || articleSearch?.isOpen || (reader.open && body.dataset.reading === 'open') || (roomScene?.active && body.dataset.room === 'inside'));
-      if (!staticScene || !restingFrameDrawn) drawScene(now);
+        (surfaceOpen || collectionOpen || articleSearch?.isOpen || reader.open || (roomScene?.active && body.dataset.room === 'inside'));
+      // A stationary sky only changes by a 2.5% pulse over seven seconds.
+      // Sample that at 15 Hz. Input, moving lights, clouds, camera and focus
+      // still paint on every display frame, as do the separate foreground layers.
+      const activeSky = cameraIsMoving() || layoutMorph || meteors.length || starEasing ||
+        clouds.animating || commentMeteors.animating || lineOpacity < .9;
+      if (staticScene ? !restingFrameDrawn : restingFrameDrawn || activeSky || now >= nextPulse) {
+        // Finish the last part of a guide fade even on the static sky budget.
+        nextPulse = renderBudget.current.ambientMotion || lineOpacity < 1 ? now + 1000 / 15 - 1 : Infinity;
+        drawScene(now);
+      }
       restingFrameDrawn = Boolean(staticScene);
-      polyhedron.render(now, !reducedMotion && !document.hidden && !surfaceOpen && !roomScene?.active && !reader.open && !articleSearch?.isOpen);
+      polyhedron.render(now, !reducedMotion && !document.hidden && !surfaceOpen && !roomScene?.active && !reader.open && !collectionOpen && !articleSearch?.isOpen);
       articleSearch?.update(now, !surfaceOpen && !roomScene?.active && !arrival && !reader.open && !collectionOpen && !egg.open);
       // The low sky budget must not freeze the selected article's walking and frequency artwork.
       observationPanel.render(now, !preview.hidden && !reducedMotion &&
@@ -1327,7 +1392,9 @@ async function start() {
       // events when the window or an overlay holds a still sky.
       if (roomCalibrationFrames && body.dataset.room === 'inside') roomCalibrationFrames--;
       const calibrating = roomCalibrationFrames > 0 && body.dataset.room === 'inside';
-      const paused = staticScene && !calibrating && !reader.open && !articleSearch?.animating &&
+      const stillSky = reducedMotion && !roomScene?.active && !travel && !arrival && !meteors.length &&
+        !clouds.animating && !commentMeteors.animating;
+      const paused = (staticScene || stillSky) && !calibrating && !reader.open && !articleSearch?.animating &&
         !renderQualityPending && !foregroundQualityPending;
       lastFrame = paused ? 0 : now;
       if (!paused) scheduleFrame();
@@ -1338,6 +1405,11 @@ async function start() {
 
   function updateProgress() {
     if (!reader.open || phase !== 'reading') return;
+    // Capture after scrolling settles. A rotation has already reflowed the
+    // text by the time 'resize' fires, so measuring the old paragraph then
+    // would be too late. Do not hit-test the page on every scroll frame.
+    clearTimeout(readingPositionTimer);
+    readingPositionTimer = setTimeout(rememberReadingPosition, 96);
     const content = reader.querySelector('#reader-content');
     if (!content) return;
     const articleNode = content.closest('.article[data-starry-id]');
@@ -1360,9 +1432,14 @@ async function start() {
     const revealed = Boolean(articleId && readArticleIds.has(articleId));
     const hasReasons = (relationsByArticle.get(articleId) || []).some((relation) => relation.reason);
     renderReadingRelations(articleNode, revealed);
-    journey.style.setProperty('--reading-fraction', fraction);
-    journey.setAttribute('aria-valuenow', String(percent));
-    journey.setAttribute('aria-valuetext', complete ? '已到文末，100%' : `已阅读 ${percent}%`);
+    if (journey.style.getPropertyValue('--reading-fraction') !== String(fraction)) {
+      journey.style.setProperty('--reading-fraction', fraction);
+    }
+    const value = complete ? '已到文末，100%' : `已阅读 ${percent}%`;
+    if (journey.getAttribute('aria-valuenow') !== String(percent) || journey.getAttribute('aria-valuetext') !== value) {
+      journey.setAttribute('aria-valuenow', String(percent));
+      journey.setAttribute('aria-valuetext', value);
+    }
     setText(document.getElementById('reading-progress'), `${percent}%`);
     setText(document.getElementById('reading-state'), complete
       ? (revealed && hasReasons ? '已到文末 · 关联理由已显露' : '已到文末')
@@ -1406,6 +1483,7 @@ async function start() {
 
   function wireControls() {
     setupReaderZoom(reader, scroller);
+    reader.querySelector('.silhouette-frames').addEventListener('load', scheduleFrame);
     document.addEventListener('starry:fallback', () => {
       commentMeteors.setActive(false);
       commentMountVersion++;
@@ -1427,7 +1505,7 @@ async function start() {
       if (document.hidden) {
         cancelAnimationFrame(frameRequest);
         frameRequest = null;
-      } else scheduleFrame();
+      } else invalidateSky();
     });
     document.getElementById('brand').addEventListener('click', event => { event.preventDefault(); enterHome(); });
     document.getElementById('close-egg').addEventListener('click', () => egg.close());
@@ -1437,7 +1515,7 @@ async function start() {
       announce('远方划过一点微光。');
     });
     document.getElementById('deselect').addEventListener('click', () => {
-      interrupt(); selected = null; phase = 'idle'; starMotion.clearSelection(); updateUI();
+      deselectStar();
     });
     document.getElementById('close-reader').addEventListener('click', () => {
       if (isDirectEntry && !internalArticleHistory) closeReaderFromDirect();
@@ -1464,15 +1542,24 @@ async function start() {
     });
     collectionSlot.addEventListener('click', (event) => {
       const link = event.target.closest('a[data-starry-article-id]');
-      if (!link || !articleById.has(link.dataset.starryArticleId)) return;
+      if (!link || !articleById.has(link.dataset.starryArticleId) ||
+          event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       void openReaderFromCollection(link.dataset.starryArticleId, link);
     });
     scroller.addEventListener('scroll', updateProgress, { passive: true });
     // Images, fonts and player expansion can change the end position without a scroll.
-    const readingResize = new ResizeObserver(updateProgress);
+    const readingResize = new ResizeObserver(() => {
+      // Mobile browsers can deliver the new viewport and the final typeset
+      // article on different frames. Use the same anchor until both settle.
+      if (reflowPosition && reader.open) restoreReadingPosition(scroller, reflowPosition);
+      updateProgress();
+    });
     readingResize.observe(readerSlot);
     readingResize.observe(scroller);
+    for (const event of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
+      reader.addEventListener(event, () => { reflowPosition = null; }, { passive: true });
+    }
     scroller.addEventListener('click', event => {
       const adjacent = event.target.closest('.article-pagination-link[data-starry-article-id]');
       if (adjacent && reader.open && articleById.has(adjacent.dataset.starryArticleId)
@@ -1497,9 +1584,15 @@ async function start() {
       }, project(positionOf(article)));
     });
     window.addEventListener('resize', () => {
+      if (reader.open && width !== innerWidth && !reader.dataset.motion && !document.activeElement?.closest('.comment-form')) {
+        reflowPosition = readingPositions.get(readerVisit);
+      }
       resize();
       starMotion.resize();
-      if (reader.open) updateProgress();
+      if (reader.open) {
+        if (reflowPosition) restoreReadingPosition(scroller, reflowPosition);
+        updateProgress();
+      }
     });
     window.addEventListener('popstate', (event) => {
       if (event.state?.mode === 'relation' || event.state?.mode === 'time') mode = event.state.mode;
@@ -1532,15 +1625,15 @@ async function start() {
       if (reader.open && readerPath === location.pathname && !reader.dataset.motion) revealArticleFragment(scroller, location.hash);
     });
 
+    // Coalesce input into a single paint after hover, hit testing and camera changes.
+    for (const event of ['pointermove', 'pointerdown', 'pointerup', 'pointerleave', 'pointercancel', 'wheel', 'focusin', 'focusout']) {
+      world.addEventListener(event, invalidateSky, { passive: true });
+    }
     world.addEventListener('pointermove', (event) => {
       if (event.pointerType === 'mouse' || event.pointerType === 'pen') {
         if (body.dataset.starInput !== event.pointerType) body.dataset.starInput = event.pointerType;
         labelPointer = !event.buttons && (event.target === canvas || event.target.closest('.star-target'))
           ? { x: event.clientX, y: event.clientY } : null;
-      }
-      if (event.pointerType === 'mouse' && !event.buttons && !roomScene?.active && !reader.open && !articleSearch?.isOpen) {
-        ambient.targetX = clamp((event.clientX / width) * 2 - 1, -1, 1);
-        ambient.targetY = clamp((event.clientY / height) * 2 - 1, -1, 1);
       }
       clouds?.hover(event.clientX, event.clientY, !pointers.size && !travel && !reader.open && !roomScene?.active);
       if (!pointers.has(event.pointerId)) return;
@@ -1609,8 +1702,6 @@ async function start() {
     });
     world.addEventListener('pointerleave', () => {
       labelPointer = null;
-      ambient.targetX = 0;
-      ambient.targetY = 0;
       clouds?.clearHover();
     });
     world.addEventListener('wheel', (event) => {
@@ -1620,7 +1711,14 @@ async function start() {
       moveForward(Math.max(-600, Math.min(600, -event.deltaY * .8)));
     }, { passive: false });
     document.addEventListener('keydown', (event) => {
-      if (body.dataset.journalOpen === 'true' || body.dataset.friendsOpen === 'true' || reader.open || egg.open || roomScene?.active || collectionOpen || articleSearch?.isOpen || event.target.closest('input, textarea, select, [contenteditable], #preview')) return;
+      if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey ||
+          body.dataset.journalOpen === 'true' || body.dataset.friendsOpen === 'true' || reader.open || egg.open || roomScene?.active || collectionOpen || articleSearch?.isOpen || event.target.closest('input, textarea, select, [contenteditable]')) return;
+      if (event.key === 'Escape' && selected) {
+        event.preventDefault();
+        deselectStar();
+        return;
+      }
+      if (event.target.closest('#preview')) return;
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
         event.preventDefault(); interrupt();
         camera.yaw += event.key === 'ArrowLeft' ? -.09 : event.key === 'ArrowRight' ? .09 : 0;
@@ -1629,12 +1727,6 @@ async function start() {
         if (selected) phase = 'selected';
         updateUI();
         return;
-      }
-      if (event.key === 'Escape' && selected) {
-        selected = null;
-        phase = 'idle';
-        starMotion.clearSelection();
-        updateUI();
       }
     });
   }

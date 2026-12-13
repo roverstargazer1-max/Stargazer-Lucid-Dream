@@ -93,12 +93,12 @@ export function createTimeline() {
   };
 }
 
-export function createStarMotion({ preview, reader, scroller, isSoft }) {
+export function createStarMotion({ preview, reader, scroller, isSoft, onAnimate = () => {} }) {
   let approach = null, page = null, focusProgress = 1, previewRect = null;
   const memory = createPreviewMemory();
   const body = document.body;
-  // ::backdrop does not reliably inherit custom properties from its dialog.
-  // Update its own rule so the sky follows the same clock, including interruption.
+  // Transition the backdrop independently. Rewriting a stylesheet rule on every
+  // frame invalidates styles throughout the page, including the entire article.
   const backdropSheet = document.createElement('style');
   backdropSheet.textContent = '#reader::backdrop {}';
   document.head.append(backdropSheet);
@@ -106,6 +106,7 @@ export function createStarMotion({ preview, reader, scroller, isSoft }) {
   let backdropFocus = 0;
   function setBackdrop(progress, soft) {
     backdropFocus = progress;
+    backdrop.transition = 'none';
     Object.assign(backdrop, dialogBackdrop(progress, soft));
   }
   setBackdrop(0, isSoft());
@@ -120,9 +121,9 @@ export function createStarMotion({ preview, reader, scroller, isSoft }) {
     body.dataset.focus = 'approaching';
     const timeline = createTimeline(), soft = isSoft();
     const repeat = resumed?.repeat ?? token.repeat;
-    const duration = soft ? 220 : repeat ? 700 : PREVIEW.duration;
+    const duration = soft ? TRAVEL_QUICK : repeat ? 700 : PREVIEW.duration;
     preview.dataset.presentation = soft ? 'soft' : repeat ? 'repeat' : 'first';
-    previewRect = preview.getBoundingClientRect();
+    previewRect = preview.hidden ? null : preview.getBoundingClientRect();
     // Real text emerges through a slight loss of focus; no masks or copied text.
     timeline.add(preview, [{ opacity: 0 }, { opacity: 1 }], 0, soft ? 1 : .75);
     for (const [order, element] of [...preview.querySelectorAll('#preview-date, #preview-title')].entries()) {
@@ -145,6 +146,7 @@ export function createStarMotion({ preview, reader, scroller, isSoft }) {
     }
     timeline.add(preview.querySelector('.preview-bottom'), [{ opacity: 0 }, { opacity: 1 }], soft ? 0 : .3, 1);
     preview.setAttribute('aria-busy', 'true');
+    preview.dataset.reveal = 'focusing';
     approach = { timeline, start, duration, repeat, articleId, token };
     setApproach(0);
     tick(start);
@@ -164,7 +166,7 @@ export function createStarMotion({ preview, reader, scroller, isSoft }) {
     if (!page) return;
     const current = page; page = null;
     current.timeline.cancel();
-    setBackdrop(current.toFocus, current.soft);
+    setBackdrop(current.toFocus, isSoft());
     scroller.inert = false;
     delete reader.dataset.motion;
     body.dataset.reading = current.direction > 0 ? 'open' : 'closed';
@@ -182,9 +184,16 @@ export function createStarMotion({ preview, reader, scroller, isSoft }) {
     reader.dataset.motion = opening ? 'opening' : 'closing';
     body.dataset.reading = reader.dataset.motion;
     scroller.inert = true;
-    page = { timeline, direction, fromFocus, toFocus: opening ? 1 : 0, soft,
-      start: performance.now(), duration: dialogDuration(soft, opening), done };
+    const toFocus = opening ? 1 : 0;
+    const duration = dialogDuration(soft, opening) * Math.max(.32, Math.abs(toFocus - fromFocus));
+    setBackdrop(fromFocus, soft);
+    void getComputedStyle(reader, '::backdrop').backgroundColor;
+    const timing = `${duration}ms cubic-bezier(.5,0,.5,1)`;
+    backdrop.transition = `background-color ${timing}, backdrop-filter ${timing}`;
+    Object.assign(backdrop, dialogBackdrop(toFocus, soft));
+    page = { timeline, direction, fromFocus, toFocus, soft, start: performance.now(), duration, done };
     tick(page.start);
+    onAnimate();
   }
   function openPage(_origin, done) {
     clearApproach();
@@ -196,15 +205,14 @@ export function createStarMotion({ preview, reader, scroller, isSoft }) {
   }
   function tick(now) {
     if (approach) {
-      const elapsed = Math.max(0, now - approach.start), t = unit(elapsed / approach.duration);
+      const t = focusProgress === 1 ? 1 : unit((now - approach.start) / approach.duration);
       approach.timeline.seek(t);
-      preview.dataset.reveal = 'focusing';
       if (t === 1) { memory.complete(approach.token); clearApproach(); }
     }
     if (!page) return;
-    const t = unit((now - page.start) / page.duration);
+    const t = isSoft() && !page.soft ? 1 : unit((now - page.start) / page.duration);
     page.timeline.seek(t);
-    setBackdrop(page.fromFocus + (page.toFocus - page.fromFocus) * smooth(t), page.soft);
+    backdropFocus = page.fromFocus + (page.toFocus - page.fromFocus) * smooth(t);
     if (t === 1) finishPage();
   }
   function paintFocus(ctx, point) {
@@ -217,7 +225,8 @@ export function createStarMotion({ preview, reader, scroller, isSoft }) {
       ctx.beginPath(); ctx.arc(0, 0, radius, angle + .20, angle + Math.PI * .68); ctx.stroke();
     }
     ctx.restore();
-    if (!previewRect || preview.hidden || t < .22 || body.dataset.focus === 'interrupted') return;
+    if (preview.hidden || t < .22 || body.dataset.focus === 'interrupted') return;
+    previewRect ??= preview.getBoundingClientRect();
     const beside = previewRect.left > point.x + 28;
     const tip = beside ? { x: previewRect.left, y: previewRect.top + previewRect.height * .42 } : { x: previewRect.left + previewRect.width * .5, y: previewRect.top };
     const extent = cue(t, .24, .72), endY = point.y + (tip.y - point.y) * extent;

@@ -1,0 +1,78 @@
+{
+  "baseline": "001ef2dde7cd00edb718103628797d4438f0f70a",
+  "baselineApp": "7e961bdb164f93c1",
+  "candidateApp": "7669a961f69cf593",
+  "statistic": "median of 3 local Chromium runs per condition",
+  "pairs": [
+    "before",
+    "after"
+  ],
+  "viewport": {
+    "desktop": [1440, 900],
+    "phone": [390, 844]
+  },
+  "skySampleMs": 850,
+  "readerSampleMs": 1000,
+  "comparisons": [
+    {
+      "device": "desktop",
+      "preference": "full",
+      "roomRequests": [20, 15],
+      "roomBytes": [1358960, 805884],
+      "enterMs": [2941.9, 2371.2],
+      "chartMs": [1003.6, 798.7],
+      "idleSkyDraws": [51, 13],
+      "idleRectReads": [306, 0],
+      "idleAttributeMutations": [51, 0],
+      "idleReaderCallbacks": [60, 60],
+      "openSkyDraws": [28, 0],
+      "nextSkyDraws": [27, 0],
+      "closeSkyDraws": [16, 0]
+    },
+    {
+      "device": "desktop",
+      "preference": "reduce",
+      "roomRequests": [19, 14],
+      "roomBytes": [1358951, 805875],
+      "enterMs": [2930.4, 279.1],
+      "chartMs": [1008.7, 225.3],
+      "idleSkyDraws": [51, 0],
+      "idleRectReads": [306, 0],
+      "idleAttributeMutations": [51, 0],
+      "idleReaderCallbacks": [60, 0],
+      "openSkyDraws": [27, 0],
+      "nextSkyDraws": [27, 0],
+      "closeSkyDraws": [16, 0]
+    },
+    {
+      "device": "phone",
+      "preference": "full",
+      "roomRequests": [19, 14],
+      "roomBytes": [1358951, 805875],
+      "enterMs": [2935.2, 2371.7],
+      "chartMs": [1006.3, 795.1],
+      "idleSkyDraws": [51, 13],
+      "idleRectReads": [306, 0],
+      "idleAttributeMutations": [0, 0],
+      "idleReaderCallbacks": [60, 60],
+      "openSkyDraws": [28, 0],
+      "nextSkyDraws": [26, 0],
+      "closeSkyDraws": [16, 0]
+    },
+    {
+      "device": "phone",
+      "preference": "reduce",
+      "roomRequests": [19, 14],
+      "roomBytes": [1358951, 805875],
+      "enterMs": [2935.5, 278.9],
+      "chartMs": [1004, 220.9],
+      "idleSkyDraws": [52, 0],
+      "idleRectReads": [312, 0],
+      "idleAttributeMutations": [0, 0],
+      "idleReaderCallbacks": [60, 0],
+      "openSkyDraws": [28, 0],
+      "nextSkyDraws": [27, 0],
+      "closeSkyDraws": [16, 0]
+    }
+  ]
+}

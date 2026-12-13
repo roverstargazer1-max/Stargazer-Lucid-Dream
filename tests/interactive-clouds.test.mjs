@@ -63,3 +63,18 @@ test('ordinary clouds remain interactive through cached frames, camera changes, 
   clouds.paint(ctx, width, height, camera, settings);
   assert.notDeepEqual(ctx.transforms.at(-1), active);
 });
+
+test('a still sky wakes for a keyboard cloud and stops again after the short fade', () => {
+  const scene = world();
+  let wakes = 0;
+  const clouds = createInteractiveClouds(scene, () => true, () => wakes++);
+  clouds.update(0, false);
+  assert.equal(clouds.animating, false);
+  scene.buttons[0].onclick({ detail: 0 });
+  assert.equal(wakes, 1);
+  assert.equal(clouds.animating, true);
+  clouds.update(.4, false);
+  assert.equal(clouds.animating, true);
+  clouds.update(.5, false);
+  assert.equal(clouds.animating, false);
+});
