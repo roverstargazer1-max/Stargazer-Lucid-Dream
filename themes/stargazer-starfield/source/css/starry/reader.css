@@ -115,7 +115,6 @@
 #reader .article-pagination { border-color: var(--panel-line-strong); }
 #reader .article-pagination-link { color: var(--paper-ink); text-decoration: none; }
 #reader .article-pagination-link:is(:hover, :focus-visible) .article-pagination-title { color: var(--accent-cyan); }
-.article-pagination + .article-comments { margin-top: var(--space-3); }
 @media (max-width: 520px) {
   .article-pagination { gap: var(--space-4); }
 }

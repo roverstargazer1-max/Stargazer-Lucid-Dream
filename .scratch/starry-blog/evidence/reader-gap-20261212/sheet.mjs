@@ -23,13 +23,16 @@ async function check(page, zoom) {
       footer: box('#reader').bottom - footer.bottom,
       overflow: scroll.scrollWidth - scroll.clientWidth,
       progress: document.querySelector('#reading-progress').textContent,
-      fits: scroll.scrollHeight <= scroll.clientHeight + 1,
+      remaining: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
+      fits: scroll.scrollHeight === scroll.clientHeight,
     };
   }, zoom);
   const context = JSON.stringify({ ...page.viewportSize(), zoom, ...geometry });
   assert.ok(geometry.gap < 1, 'Paper stops above the footer ' + context);
   assert.ok(Math.abs(geometry.top) < 1 && Math.abs(geometry.footer) < 1 && !geometry.overflow, context);
-  if (geometry.fits) assert.ok(Math.abs(geometry.gap) < 1, context);
+  // The sheet extends below the footer by the remaining scroll distance.
+  // scrollHeight is rounded, while client rects retain fractions of a pixel.
+  assert.ok(Math.abs(geometry.gap + geometry.remaining) < 1, context);
   return geometry;
 }
 
@@ -41,7 +44,7 @@ for (const engine of enginesToRun) {
         [[1512, 982], [1280, 720], [761, 990], [1200, 1560]];
       const page = await browser.newPage({
         viewport: { width: sizes[0][0], height: sizes[0][1] },
-        isMobile: mobile, hasTouch: mobile, deviceScaleFactor: 2, reducedMotion: 'reduce',
+        isMobile: mobile && engine !== 'firefox', hasTouch: mobile, deviceScaleFactor: 2, reducedMotion: 'reduce',
       });
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
@@ -55,6 +58,7 @@ for (const engine of enginesToRun) {
       if (!mobile) {
         assert.ok(original.fits && original.progress === '100%', JSON.stringify(original));
       }
+      const closed = await page.locator('#article-comments form').count() === 0;
       let fits = 0;
       for (const [width, height] of sizes) {
         await page.setViewportSize({ width, height });
@@ -76,6 +80,16 @@ for (const engine of enginesToRun) {
           const result = await check(page, zoom);
           if (fraction === 1) assert.equal(result.progress, '100%');
         }
+      }
+      if (closed && mobile) {
+        // Closed comments are served as HTML even if the interactive scene fails.
+        let modules = 0;
+        page.on('request', request => { if (request.url().includes('/js/article-comments.js')) modules++; });
+        await page.route('**/starry/index.json', route => route.abort());
+        await page.reload();
+        await page.waitForFunction(() => document.querySelector('#world').hidden);
+        assert.equal(await page.locator('#static-article-fallback #article-comments h2').textContent(), '留言尚未开放');
+        assert.equal(modules, 0);
       }
       assert.deepEqual(errors, []);
       console.log(engine, mobile ? 'touch' : 'desktop', sizes.length * 61, 'short article checks,', fits, 'fit without scrolling, 15 long article checks');

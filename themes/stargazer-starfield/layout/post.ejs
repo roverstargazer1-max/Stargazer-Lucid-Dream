@@ -23,7 +23,7 @@
         </li><% } %></ul><% } %>
       </section>
       <%- partial('partial/article-pagination') %>
-      <% if (page.comments !== false) { %><%- blog_comment_thread() %><% } %>
+      <% if (page.comments !== false) { %><%- partial('partial/article-comments') %><% } %>
     </article>
   </main>
 <% } else { %>

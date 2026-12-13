@@ -10,13 +10,12 @@ function buildAssets(themeSource) {
   for (const file of result.outputFiles) files.set(path.relative(themeSource, file.path).split(path.sep).join('/'), file.text);
   const core = ['font-chunks', 'ui-font', 'tokens', 'motion-tokens', 'site'];
   const groups = {
-    world: [...core, 'scene', 'motion', 'reader', 'observation', 'search', 'collection', 'journal', 'friends'],
+    world: [...core, 'scene', 'motion', 'reader', 'comments', 'observation', 'search', 'collection', 'journal', 'friends'],
     journal: [...core, 'journal'],
     friends: [...core, 'friends'],
   };
   for (const [name, styles] of Object.entries(groups)) {
     const sheets = styles.map(style => fs.readFileSync(path.join(themeSource, `css/starry/${style}.css`), 'utf8'));
-    if (name === 'world') sheets.push(fs.readFileSync(path.join(__dirname, '../../../components/comments/thread.css'), 'utf8'));
     const text = sheets.join('\n');
     // The output stays beside the source styles, retaining every relative URL.
     files.set(`css/starry/${name}.bundle.css`, transformSync(text, { loader: 'css', minify: true, charset: 'utf8', legalComments: 'inline' }).code);

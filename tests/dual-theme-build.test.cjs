@@ -67,6 +67,10 @@ test('an ordinary post builds in both themes, survives a fresh checkout, and sup
         assert.ok(fs.existsSync(path.join(fixture, 'public', decodeURIComponent(url.pathname))), `Missing ${url.pathname}`);
       });
     }
+    const configFile = path.join(fixture, '_config.yml');
+    const config = yaml.load(fs.readFileSync(configFile, 'utf8'));
+    config.blog.comments_server = '';
+    fs.writeFileSync(configFile, yaml.dump(config));
     build();
     const prepared = parse(fs.readFileSync(postFile, 'utf8'));
     const index = JSON.parse(fs.readFileSync(path.join(fixture, 'public/starry/index.json')));
@@ -111,8 +115,11 @@ test('an ordinary post builds in both themes, survives a fresh checkout, and sup
       assert.equal($('meting-js, .aplayer').length, 0);
       if (route.startsWith('legacy/')) {
         assert.equal(decodeURI($('[data-blog-theme-switch]').first().attr('href')), `/${article.path}`);
+        assert.equal($('[data-kira-comments] .comment-orbit').length, 1);
       } else {
         assertSkyThemeSwitch($, `/legacy/${article.path}`);
+        assert.equal($('.article-pagination + #article-comments h2').text(), '留言尚未开放');
+        assert.equal($('#article-comments form').length, 0, 'An unconfigured service has no inert inputs');
       }
       assertResources($, route);
       assert.equal(new URL($('link[rel="canonical"]').attr('href')).pathname, encodeURI(`/${article.path}`));
@@ -138,9 +145,8 @@ test('an ordinary post builds in both themes, survives a fresh checkout, and sup
     assert.equal(fresh.displayId, article.displayId);
     assert.deepEqual(fresh.position, article.position);
 
-    const configFile = path.join(fixture, '_config.yml');
-    const config = yaml.load(fs.readFileSync(configFile, 'utf8'));
     config.blog.default_theme = 'legacy';
+    config.blog.comments_server = 'https://comments.example.org';
     fs.writeFileSync(configFile, yaml.dump(config));
     // These scenarios verify independent configurations; output replacement and
     // rollback have dedicated coverage in build-output.test.cjs.
@@ -161,6 +167,11 @@ test('an ordinary post builds in both themes, survives a fresh checkout, and sup
     const fragment = JSON.parse(fs.readFileSync(path.join(fixture, 'public', alternateReader), 'utf8'));
     const canonical = page(`starfield/${article.path}`);
     assert.equal(fragment.html, canonical.html(canonical('#static-article-fallback > article')));
+    assert.equal(canonical('#comment-sky').attr('data-api'), 'https://comments.example.org/api/comment');
+    assert.equal(canonical('.article-pagination + #article-comments .comment-trail[aria-hidden=true]').length, 1);
+    assert.equal(canonical('#article-comments h2').text(), '留言');
+    assert.equal(canonical('#article-comments textarea').attr('aria-describedby'), canonical('[data-comment-length]').attr('id'));
+    assert.equal(canonical('#reader-content #article-comments').length, 0, 'Comments do not count towards the journey');
     assertResources(page('starfield/journal'), 'starfield/journal/');
     assert.equal(page('starfield/journal')('.journal-entry').length, 1);
     assert.equal(new URL(page('starfield/journal')('link[rel="canonical"]').attr('href')).pathname, '/starfield/journal/');

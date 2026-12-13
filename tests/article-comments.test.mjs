@@ -229,6 +229,53 @@ test('comment meteors fade along varied sky paths, follow the camera and retain 
   assert.equal(layer.children.length, 0);
 });
 
+test('the reader updates the empty prompt, character count and send state across history and submission', async t => {
+  const { win, section, module } = browser(t);
+  const counter = win.document.createElement('span');
+  counter.setAttribute('data-comment-length', '');
+  section.querySelector('.comment-heading').append(counter);
+  const form = section.querySelector('form');
+  const { nick, comment } = form.elements;
+  const total = section.querySelector('[data-comment-total]');
+  const status = section.querySelector('.comment-list-status');
+  const rows = [];
+  win.fetch = async (url, options) => {
+    if (options.method === 'POST') {
+      rows.push({ ...JSON.parse(options.body), objectId: '1' });
+      return { ok: true, json: async () => ({ data: { status: 'approved' } }) };
+    }
+    return { ok: true, json: async () => ({ data: { data: rows, count: rows.length, totalPages: rows.length } }) };
+  };
+  const { mountComments } = module(thread);
+  const leave = mountComments(section, endpoint);
+  await flush();
+  assert.equal(comment.placeholder, '写下第一条留言…');
+  assert.ok(total.hidden && status.classList.contains('sr-only'));
+  const type = (field, value) => {
+    field.value = value;
+    field.dispatchEvent(new win.Event('input', { bubbles: true }));
+  };
+  type(comment, '夜航🌙');
+  assert.equal(counter.textContent, '4 / 2000', 'The count uses the same units as textarea.maxLength');
+  type(nick, '  ');
+  assert.equal(form.dataset.ready, 'false');
+  type(nick, '南枝');
+  assert.equal(form.dataset.ready, 'true');
+  leave();
+  type(comment, '星光');
+  assert.equal(counter.textContent, '4 / 2000', 'No listeners after unmount');
+  t.after(mountComments(section, endpoint, '', { restore: true }));
+  assert.equal(counter.textContent, '2 / 2000');
+  form.requestSubmit();
+  await flush();
+  assert.equal(counter.textContent, '');
+  assert.equal(form.dataset.ready, 'false');
+  assert.equal(nick.value, '南枝');
+  assert.equal(comment.placeholder, '读到这里，想说点什么？');
+  assert.equal(total.textContent, '1 条');
+  assert.ok(!total.hidden && !status.classList.contains('sr-only'));
+});
+
 test('a slow list cannot block sending, replace a newer list or clear the next draft', async t => {
   const { win, section, module } = browser(t);
   const form = section.querySelector('form');
