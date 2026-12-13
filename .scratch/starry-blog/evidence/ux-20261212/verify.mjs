@@ -177,6 +177,36 @@ try {
     check(await text.inputValue() === '未完成的下一条', 'Back restores the unsent draft');
     await click('#close-reader');
     await page.waitForFunction(() => !document.querySelector('#reader').open);
+    // A transiently empty notice clamps the restored scroll offset in WebKit.
+    // Exercise actual full-motion layout as well as an empty local service.
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    for (const state of ['filled', 'empty', 'closed']) {
+      if (state === 'empty') posts = 0;
+      if (state === 'closed') {
+        await page.route('**/2026/05/14/**', async route => {
+          const response = await route.fetch();
+          const body = (await response.text()).replace('data-api="/__preview/api/comment"', 'data-api=""');
+          await route.fulfill({ response, body });
+        }, { times: 1 });
+      }
+      await page.goto(base + '2026/05/14/慢/');
+      await openReader(page);
+      await page.evaluate(() => document.fonts.ready);
+      await scroll.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await page.waitForFunction(mode => mode === 'filled' ? document.querySelector('.comment-list li')
+        : mode === 'empty' ? document.querySelector('.comment-list-status')?.textContent.includes('还没有')
+        : document.querySelector('.comment-feedback')?.textContent.includes('尚未开放'), state);
+      await scroll.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await delay(200);
+      await click('.article-pagination-next');
+      await page.waitForFunction(() => document.querySelector('#reader-title').textContent !== '慢');
+      await openReader(page); await delay(200);
+      await page.goBack();
+      await page.waitForFunction(() => document.querySelector('#reader-title').textContent === '慢');
+      await openReader(page); await delay(350);
+      const gap = await scroll.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+      check(Math.abs(gap) < 2, 'Back stays at the bottom with comments ' + state, { gap });
+    }
     check(errors.length === 0, 'no unhandled page errors', errors);
     await page.close();
   }

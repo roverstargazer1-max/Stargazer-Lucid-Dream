@@ -171,8 +171,11 @@ export function mountComments(section, api, anchor = '', { restore = false } = {
     total.hidden = true;
     more.hidden = true;
   }
-  status.textContent = '';
-  listStatus.textContent = '';
+  // Removing a notice even briefly can shrink the page and clamp WebKit's
+  // restored scroll position. Keep the settled footer through history moves.
+  const notice = api ? '' : '评论服务尚未开放。';
+  if (!resume && status.textContent !== notice) status.textContent = notice;
+  if (!resume || saved.loading) listStatus.textContent = '';
   delete form.dataset.sending;
   updateControls();
   const stopSeeking = () => { pendingAnchor = ''; focusNewPage = false; };
@@ -185,7 +188,6 @@ export function mountComments(section, api, anchor = '', { restore = false } = {
   if (!api) {
     form.elements.nick.disabled = true;
     form.elements.comment.disabled = true;
-    status.textContent = '评论服务尚未开放。';
     return () => {};
   }
   // Neither a meteor link nor a page of older comments should pull a reader
@@ -246,8 +248,8 @@ export function mountComments(section, api, anchor = '', { restore = false } = {
     observer.observe(section);
   }
   return () => {
-    if (displayed.size && !retryFirstPage && !form.dataset.sending) {
-      savedThreads.set(section, { api, articleId, page, displayed });
+    if (page > 0 && !retryFirstPage && !form.dataset.sending) {
+      savedThreads.set(section, { api, articleId, page, displayed, loading: Boolean(listRequest) });
     }
     observer?.disconnect();
     controller.abort();
