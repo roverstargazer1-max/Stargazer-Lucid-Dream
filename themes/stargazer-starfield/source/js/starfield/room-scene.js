@@ -1,4 +1,4 @@
-import { createTimeline, unit, smooth, ENTRANCE } from './motion.js';
+import { createTimeline, unit, smooth, ENTRANCE, TRAVEL_QUICK } from './motion.js';
 
 // A flat illustration can dolly without distortion; the sky supplies the turn.
 export function roomPassageFrames(rect, width, height) {
@@ -16,36 +16,35 @@ export function roomPassageFrames(rect, width, height) {
   return { origin, frames };
 }
 
-// Room transitions keep their own timeline and hand camera progress to the app.
+// The app ticks the foreground and sky together, including the final handoff.
 export function createRoom({
   onEnter, onProgress, onEntered, onReturnStart, onReturnProgress, onReturned,
   onMotion, startOutside = false,
-  prepareEnter = () => Promise.resolve(),
+  prepareEnter = () => {},
 }) {
   const room = document.getElementById('room'), stage = document.getElementById('room-stage');
   const entry = document.getElementById('window-entry'), world = document.getElementById('world');
   const thought = document.getElementById('room-thought');
   const choice = new URLSearchParams(location.search).get('motion');
   const mode = choice === 'full' || choice === 'soft' ? choice : document.body.dataset.defaultMotion;
-  let flight = null, preparing = false, short = mode === 'soft';
+  const preference = matchMedia('(prefers-reduced-motion: reduce)');
+  let flight = null, requestedSoft = mode === 'soft', short;
 
   function setMotion() {
+    short = preference.matches || requestedSoft;
     document.body.dataset.motion = short ? 'soft' : 'full';
     onMotion(short);
+    if (flight) finishFlight();
   }
   setMotion();
+  preference.addEventListener('change', setMotion);
 
   function show(restoreFocus = true) {
-    if (flight) {
-      cancelAnimationFrame(flight.raf);
-      flight.timeline.cancel();
-      flight = null;
-    }
-    onReturned();
     room.hidden = false;
     room.inert = false;
     world.inert = true;
     document.body.dataset.room = 'inside';
+    onReturned();
     entry.disabled = false;
     if (thought) thought.disabled = false;
     stage.style.transform = '';
@@ -54,24 +53,26 @@ export function createRoom({
   }
 
   function passageTimeline() {
+    const timeline = createTimeline();
+    if (short) {
+      // Swap the two still views at the dimmest point instead of speeding up
+      // a large camera pan for people who asked for less motion.
+      timeline.add(stage, [{ opacity: 1 }, { opacity: 0 }]);
+      timeline.add(document.getElementById('sky'), [
+        { opacity: 1 }, { opacity: 0, offset: .4 }, { opacity: 0, offset: .6 }, { opacity: 1 },
+      ]);
+      return timeline;
+    }
     const rect = stage.getBoundingClientRect();
     const { origin, frames } = roomPassageFrames(rect, innerWidth, innerHeight);
     stage.style.transformOrigin = `${origin.x}px ${origin.y}px`;
-    const timeline = createTimeline();
-    timeline.add(stage, short ? [{ opacity: 1 }, { opacity: 0 }] : frames);
+    timeline.add(stage, frames);
     return timeline;
   }
 
-  async function enterSky() {
-    if (flight || preparing) return;
-    if (room.hidden) return;
-    preparing = true;
-    entry.disabled = true;
-    if (thought) thought.disabled = true;
-    room.inert = true;
-    room.setAttribute('aria-busy', 'true');
-    try { await prepareEnter(); }
-    finally { preparing = false; room.removeAttribute('aria-busy'); }
+  function enterSky() {
+    if (flight || room.hidden) return;
+    prepareEnter();
     // Read the room geometry before changing state, so entering does not force
     // a synchronous style/layout pass over the newly hidden interface.
     const timeline = passageTimeline();
@@ -79,25 +80,10 @@ export function createRoom({
     if (thought) thought.disabled = true;
     room.inert = true;
     document.body.dataset.room = 'entering';
-    const duration = short ? 220 : ENTRANCE.duration;
-    const current = { timeline, raf: 0, start: performance.now(), duration, direction: 1, progress: 0 };
-    flight = current;
-    current.timeline.play(current.start, duration);
-    onEnter(current.start);
-    const advance = now => {
-      if (flight !== current) return;
-      const progress = unit((now - current.start) / duration);
-      current.progress = progress;
-      onProgress(progress);
-      if (progress < 1) { current.raf = requestAnimationFrame(advance); return; }
-      room.hidden = true;
-      current.timeline.cancel();
-      flight = null;
-      world.inert = false;
-      document.body.dataset.room = 'outside';
-      onEntered();
-    };
-    advance(current.start);
+    const duration = short ? TRAVEL_QUICK : ENTRANCE.duration;
+    flight = { timeline, start: performance.now(), duration, direction: 1 };
+    timeline.play(flight.start, duration);
+    onEnter(flight.start);
   }
   entry.onclick = enterSky;
   if (thought) thought.onclick = enterSky;
@@ -113,24 +99,37 @@ export function createRoom({
     entry.disabled = true;
     if (thought) thought.disabled = true;
     document.body.dataset.room = 'returning';
-    const duration = short ? 220 : ENTRANCE.retreat;
-    const current = { timeline: passageTimeline(), raf: 0, start: performance.now(), duration, direction: -1, progress: 0 };
-    flight = current;
-    current.timeline.play(current.start, duration, -1);
+    const duration = short ? TRAVEL_QUICK : ENTRANCE.retreat;
+    flight = { timeline: passageTimeline(), start: performance.now(), duration, direction: -1 };
+    flight.timeline.play(flight.start, duration, -1);
     onReturnStart();
-    const advance = now => {
-      if (flight !== current) return;
-      const progress = unit((now - current.start) / duration);
-      current.progress = progress;
-      onReturnProgress(progress);
-      if (progress < 1) { current.raf = requestAnimationFrame(advance); return; }
-      current.timeline.cancel();
-      flight = null;
-      show();
-    };
-    advance(current.start);
   }
 
+  function finishFlight() {
+    const { direction, timeline } = flight;
+    flight = null;
+    timeline.cancel();
+    if (direction < 0) return show();
+    room.hidden = true;
+    world.inert = false;
+    document.body.dataset.room = 'outside';
+    onEntered();
+  }
+
+  function tick(now) {
+    if (!flight) return;
+    const progress = unit((now - flight.start) / flight.duration);
+    const view = short ? Number(progress >= .5) : progress;
+    if (flight.direction > 0) onProgress(view);
+    else onReturnProgress(view);
+    if (progress === 1) finishFlight();
+  }
+
+  window.addEventListener('keydown', event => {
+    if (!flight || event.defaultPrevented || event.isComposing || event.key !== 'Escape') return;
+    event.preventDefault();
+    finishFlight();
+  });
   window.addEventListener('resize', () => {
     if (!flight) return;
     flight.timeline.cancel();
@@ -145,8 +144,9 @@ export function createRoom({
   } else show(false);
   return {
     enter: enterSky,
+    tick,
     returnHome,
-    setSoft(value) { short = value; setMotion(); },
+    setSoft(value) { requestedSoft = value; setMotion(); },
     get active() { return !room.hidden; },
   };
 }

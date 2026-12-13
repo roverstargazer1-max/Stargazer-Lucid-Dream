@@ -57,7 +57,7 @@ function paintLight(ctx, head, tail, scale, opacity) {
   ctx.restore();
 }
 
-export function createCommentMeteors({ layer, articles, getSelected, getScene, loadModule, open, isSoft }) {
+export function createCommentMeteors({ layer, articles, getSelected, getScene, loadModule, open, isSoft, onAnimate = () => {} }) {
   const articleById = new Map(articles.map(article => [article.id, article]));
   const configuredSpeed = Number(layer.dataset.speed);
   const speed = Number.isFinite(configuredSpeed) && configuredSpeed > 0 ? configuredSpeed : 36;
@@ -126,10 +126,13 @@ export function createCommentMeteors({ layer, articles, getSelected, getScene, l
     let started = performance.now();
     let caughtAt = null;
     let tipWidth = 0, tipHeight = 0;
-    const flight = { draw, remove };
+    let wake;
+    const flight = { draw, remove, get animating() { return caughtAt === null && !wake; } };
     flights.add(flight);
+    onAnimate();
 
     function remove() {
+      if (wake) clearTimeout(wake);
       if (pinned === button) pinned = null;
       button.remove();
       flights.delete(flight);
@@ -141,6 +144,12 @@ export function createCommentMeteors({ layer, articles, getSelected, getScene, l
       const progress = elapsed / path.duration;
       const fadeIn = Math.min(1200, path.duration * .24);
       const fadeOut = Math.min(1700, path.duration * .34);
+      // A reduced-motion light holds a fixed position and brightness for most
+      // of its life. Wake once for the fade, or sooner if the user touches it.
+      const hold = path.duration - fadeOut - elapsed;
+      if (!path.trail && caughtAt === null && !wake && elapsed >= fadeIn && hold > 0) {
+        wake = setTimeout(() => { wake = null; onAnimate(); }, hold);
+      }
       const opacity = .78 * smooth(Math.min(elapsed / fadeIn, (path.duration - elapsed) / fadeOut));
       const head = project(positionAt(path, progress));
       const onScreen = head && head.x >= 0 && head.x <= width && head.y >= 0 && head.y <= height;
@@ -163,11 +172,13 @@ export function createCommentMeteors({ layer, articles, getSelected, getScene, l
 
     function capture() {
       if (caughtAt !== null) return;
+      if (wake) { clearTimeout(wake); wake = null; }
       caughtAt = performance.now();
       button.classList.add('is-caught');
       tipWidth = tip.offsetWidth;
       tipHeight = tip.offsetHeight;
       button.style.setProperty('--meteor-note-width', `${tipWidth}px`);
+      onAnimate();
     }
     function placeNote({ x, y }, width, height) {
       const offset = Math.max(8 - x, Math.min(-12, width - 8 - tipWidth - x));
@@ -179,6 +190,7 @@ export function createCommentMeteors({ layer, articles, getSelected, getScene, l
       started += performance.now() - caughtAt;
       caughtAt = null;
       button.classList.remove('is-caught');
+      onAnimate();
     }
     button.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') capture(); });
     button.addEventListener('pointerleave', event => {
@@ -226,6 +238,7 @@ export function createCommentMeteors({ layer, articles, getSelected, getScene, l
 
   return {
     setActive,
+    get animating() { return [...flights].some(flight => flight.animating); },
     paint(ctx, now, project, width, height) {
       for (const flight of flights) flight.draw(ctx, now, project, width, height);
     },

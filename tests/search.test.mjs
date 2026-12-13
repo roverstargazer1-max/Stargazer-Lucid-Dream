@@ -23,6 +23,14 @@ test('Chinese titles, full body text, tags, categories and permanent IDs are sea
     assert.deepEqual(findArticles(articles, documents, { query }).map(article => article.id), ids);
   }
 });
+test('a copied ID uses the permanent catalogue number even when the displayed magnitude has changed', () => {
+  const docs = { get() { assert.fail('a full ID needs no full-text search'); } };
+  for (const query of ['SLD-0002 · 1.0', ' sld-0002·4.0 ', 'ＳＬＤ-０００２ · ４.０', 'sld-0002']) {
+    assert.deepEqual(findArticles(articles, docs, { query }).map(item => item.id), ['b']);
+  }
+  assert.deepEqual(findArticles(articles, docs, { query: 'SLD-0002 · 1.0', magnitude: '1.0' }), []);
+  assert.deepEqual(findArticles(articles, docs, { query: 'SLD-0009' }), []);
+});
 test('years and magnitudes intersect with keywords, and zero matches remain empty', () => {
   assert.deepEqual(findArticles(articles, documents, { query: '清醒梦', year: '2026', magnitude: '2.5' }).map(article => article.id), ['b']);
   assert.deepEqual(findArticles(articles, documents, { query: '清醒梦', year: '2026', magnitude: '1.0' }), []);

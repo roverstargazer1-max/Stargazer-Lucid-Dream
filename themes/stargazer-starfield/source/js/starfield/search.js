@@ -9,13 +9,18 @@ import { requestText } from './request.js';
 import { uiCodepoints } from './font-coverage.js';
 
 const normalize = value => String(value || '').normalize('NFKC').trim().toLocaleLowerCase();
+// A pasted display ID can come from a previous edition of the same article.
+const catalogueNumber = query => normalize(query).match(/^(sld-\d{4,})(?:\s*·\s*\d+\.\d+)?$/)?.[1];
+const needsFullText = query => Boolean(query.trim() && !catalogueNumber(query));
 
 // Search uses published calendar dates, never UTC conversion or the displayed row number.
 export function findArticles(articles, documents, { query = '', year = '', magnitude = '' } = {}) {
+  const numberOnly = catalogueNumber(query);
   const tokens = normalize(query).split(/\s+/).filter(Boolean);
   return articles.flatMap(article => {
     if (year && article.date.slice(0, 4) !== String(year)) return [];
     if (magnitude !== '' && Number(article.magnitude) !== Number(magnitude)) return [];
+    if (numberOnly) return normalize(article.catalogNumber) === numberOnly ? [{ article, score: 100 }] : [];
     if (!tokens.length) return [{ article, score: 0 }];
     const title = normalize(article.title), number = normalize(article.catalogNumber);
     const metadata = normalize([article.displayId, ...(article.tags || []), ...(article.categories || [])].join(' '));
@@ -70,7 +75,7 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
   let documents = new Map(), loading = null, loaded = false, loadError = false;
   let conditions = { query: '', year: '', magnitude: '' };
   let matched = new Set(articles.map(article => article.id));
-  let composing = false, reading = false, closing = false, dialogAnimation = null;
+  let composing = false, reading = null, closing = false, dialogAnimation = null;
   let openingTrigger = entry, readingTrigger = null, session = false;
   let lastMapKey = '', entryOrigin = null;
   let highlightedId = null;
@@ -282,8 +287,9 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
   }
 
   function changed() {
+    cancelRead();
     conditions.query = input.value;
-    if (conditions.query.trim() && !loaded && !loading && !loadError) void loadDocuments();
+    if (needsFullText(conditions.query) && !loaded && !loading && !loadError) void loadDocuments();
     if (conditions.query.trim() || conditions.year || conditions.magnitude) setIndex(true);
     renderResults();
   }
@@ -293,8 +299,8 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
     for (const [kind, buttons] of filterButtons) for (const button of buttons) {
       button.setAttribute('aria-pressed', String(conditions[kind] === button.dataset.value));
     }
-    const waiting = Boolean(conditions.query.trim() && !loaded && !loadError);
-    const failed = Boolean(conditions.query.trim() && loadError);
+    const waiting = needsFullText(conditions.query) && !loaded && !loadError;
+    const failed = needsFullText(conditions.query) && loadError;
     const found = findArticles(articles, documents, conditions);
     matched = new Set(found.map(article => article.id));
     if (highlightedId && !matched.has(highlightedId)) highlight(null);
@@ -302,12 +308,17 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
     // They remain useful while full text is loading or temporarily unavailable.
     const rows = found.map(article => rowLinks.get(article.id));
     const same = rows.length === results.children.length && rows.every((row, i) => results.children[i] === row);
-    if (!same) results.replaceChildren(...rows);
+    if (!same) {
+      const focused = document.activeElement;
+      const inList = results.contains(focused) && focused !== results;
+      results.replaceChildren(...rows);
+      if (inList) (rows.includes(focused) ? focused : input).focus({ preventScroll: true });
+    }
     results.scrollTop = preserveScroll ? scrollTop : 0;
     if (!same && !preserveScroll && artboard.dataset.indexOpen === 'true') revealRows();
     placeSeams();
     dialog.dataset.searchError = String(failed);
-    feedback.textContent = waiting ? '正在准备正文检索…' : failed ? '正文检索暂不可用，点放大镜重试'
+    feedback.textContent = reading ? '正在准备正文…' : waiting ? '正在准备正文检索…' : failed ? '正文检索暂不可用，点放大镜重试'
       : found.length ? `${found.length} 篇文章` : '未找到匹配文章';
     clear.hidden = !(conditions.query || conditions.year || conditions.magnitude);
     lastMapKey = '';
@@ -330,7 +341,7 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
         documents = byId;
         loaded = true;
       }).catch(error => { loadError = true; console.warn('Article search could not be loaded.', error); })
-      .finally(() => { loading = null; if (dialog.open && conditions.query.trim()) renderResults(); });
+      .finally(() => { loading = null; if (dialog.open && conditions.query.trim()) renderResults(true); });
     return loading;
   }
 
@@ -346,8 +357,11 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
     closing = false; setUnfold(0);
     dialog.dataset.motion = 'preparing';
     dialog.setAttribute('aria-busy', 'true');
-    artboard.inert = true;
+    // The first keystroke belongs to this query, even while the chart is
+    // unfolding or its artwork is loading. Compact views keep the IME closed.
+    artboard.inert = false;
     dialog.showModal();
+    focusSearchControl();
     // Give the native modal its own layout frame before updating the title list
     // and map. The iris stays closed during these bounded preparation steps.
     const layout = new Promise(resolve => requestAnimationFrame(() => {
@@ -358,11 +372,9 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
     }));
     void settleWithin(Promise.all([prepare('high'), layout])).then(() => {
       if (version !== openingVersion) return;
-      dialog.removeAttribute('aria-busy');
+      if (!reading) dialog.removeAttribute('aria-busy');
       if (!session || closing || !dialog.open) return;
       return animateDialog(false, entryOrigin, true);
-    }).then(() => {
-      if (version === openingVersion && session && !closing && dialog.open) focusSearchControl();
     });
     onOpen();
   }
@@ -402,9 +414,11 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
     const soft = isSoft(), fromFocus = backdropFocus, fromUnfold = dialogAnimation || out ? unfold : 0;
     cancelDialogAnimation();
     aperture(origin, expandIndex);
-    dialog.dataset.motion = out ? 'closing' : 'opening'; dialog.dataset.soft = String(soft); artboard.inert = true;
+    dialog.dataset.motion = out ? 'closing' : 'opening'; dialog.dataset.soft = String(soft); artboard.inert = out;
     const span = out ? fromUnfold : 1 - fromUnfold;
-    const full = soft ? (out ? DUR.hover - 60 : DUR.press + 70) : out ? DUR.panel + 60 : DUR.scene + 120;
+    // Only the first opening needs time for the index's full panel transition.
+    const full = soft ? (out ? DUR.hover - 60 : DUR.press + 70)
+      : out ? DUR.panel - 60 : expandIndex ? DUR.scene - 80 : DUR.panel;
     const finished = new Promise(resolve => {
       dialogAnimation = { start:performance.now(), duration:Math.max(1, full * Math.max(span, .35)),
         fromFocus, toFocus:out ? 0 : 1, fromUnfold, toUnfold:out ? 0 : 1, out, soft, expandIndex, resolve };
@@ -427,7 +441,13 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
 
   function tickDialog(now) {
     if (!dialogAnimation) return;
-    const current = dialogAnimation, progress = unit((now - current.start) / current.duration);
+    const current = dialogAnimation;
+    const finish = !current.soft && isSoft();
+    if (finish) {
+      current.soft = true;
+      dialog.dataset.soft = 'true';
+    }
+    const progress = finish ? 1 : unit((now - current.start) / current.duration);
     const curve = current.out ? exit : enter;
     setUnfold(current.fromUnfold + (current.toUnfold - current.fromUnfold) * curve(progress));
     backdropFocus = current.fromFocus + (current.toFocus - current.fromFocus) * curve(progress);
@@ -439,12 +459,9 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
     if (progress === 1) cancelDialogAnimation();
   }
 
-  function showDialog(origin, expandIndex = false) {
-    closing = false; dialog.showModal(); setUnfold(0); return animateDialog(false, origin, expandIndex);
-  }
-
   async function close() {
-    if (!dialog.open || reading || closing) return;
+    if (!dialog.open || closing) return;
+    cancelRead();
     openingVersion++;
     dialog.removeAttribute('aria-busy');
     closing = true;
@@ -454,26 +471,34 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
     entry.hidden = false; onClose(); openingTrigger?.focus({ preventScroll: true });
   }
 
+  function cancelRead() {
+    if (!reading) return;
+    reading.star?.classList.remove('is-departing');
+    reading = null;
+    dialog.removeAttribute('aria-busy');
+    delete dialog.dataset.departing;
+  }
+
   async function read(id, trigger) {
-    if (reading || closing || !dialog.open || !matched.has(id)) return;
-    reading = true; readingTrigger = trigger;
+    if (reading?.id === id || closing || !dialog.open || !matched.has(id)) return;
+    cancelRead();
+    const star = starButtons.get(id);
+    const current = reading = { id, star, trigger };
     feedback.textContent = '正在准备正文…';
     dialog.setAttribute('aria-busy', 'true');
     // Departure beat: the chosen star blooms while the rest of the chart recedes,
     // so the reader appears to open out of that point rather than cut in.
-    const star = starButtons.get(id);
     star?.classList.add('is-departing'); dialog.dataset.departing = 'true';
     try {
       // Start the request at the click. Keep the complete departure beat,
       // including when a cached article or a fast failure settles first.
       const departure = isSoft() ? Promise.resolve() : new Promise(resolve => setTimeout(resolve, 280));
       const version = openingVersion;
-      const canOpen = () => version === openingVersion && dialog.open && matched.has(id);
+      const canOpen = () => current === reading && version === openingVersion && dialog.open && matched.has(id);
       const opened = await onRead(id, star?.isConnected ? star : trigger, departure, canOpen);
       if (!opened && canOpen()) feedback.textContent = '这篇文章暂时无法加载，请重试。';
     } finally {
-      reading = false; dialog.removeAttribute('aria-busy');
-      star?.classList.remove('is-departing'); delete dialog.dataset.departing;
+      if (reading === current) cancelRead();
     }
   }
 
@@ -593,6 +618,25 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
   }
   document.getElementById('close-search').addEventListener('click', close);
   dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+  dialog.addEventListener('keydown', event => {
+    if (composing || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (reading && event.key === 'Escape') {
+      event.preventDefault();
+      void close();
+      return;
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    if (event.target !== input && event.target.parentElement !== results) return;
+    const down = event.key === 'ArrowDown';
+    if (event.target === input && (!down || !results.firstElementChild)) return;
+    event.preventDefault();
+    const next = event.target === input ? results.firstElementChild :
+      down ? event.target.nextElementSibling : event.target.previousElementSibling || input;
+    if (!next) return;
+    if (index.inert) setIndex(true);
+    next.focus();
+  });
   const outside = event => {
     const rect = dialog.getBoundingClientRect();
     return event.target === dialog && (event.clientX < rect.left || event.clientX > rect.right
@@ -603,17 +647,21 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
     if (event.button === 0 && outsidePointer && outside(event)) void close();
     outsidePointer = false;
   });
-  toggle.addEventListener('click', () => setIndex(artboard.dataset.indexOpen !== 'true'));
-  input.addEventListener('compositionstart', () => { composing = true; });
+  toggle.addEventListener('click', () => {
+    if (dialogAnimation) dialogAnimation.expandIndex = false;
+    setIndex(artboard.dataset.indexOpen !== 'true');
+  });
+  input.addEventListener('compositionstart', () => { composing = true; cancelRead(); });
   input.addEventListener('compositionend', () => { composing = false; changed(); });
   input.addEventListener('input', event => { if (!composing && !event.isComposing) changed(); });
   dialog.querySelector('form').addEventListener('submit', event => {
     event.preventDefault(); if (composing) return; setIndex(true);
-    if (loadError && input.value.trim()) void loadDocuments();
+    if (loadError && needsFullText(input.value)) void loadDocuments();
     changed();
     if (matchMedia('(pointer: coarse)').matches) input.blur();
   });
   clear.addEventListener('click', () => {
+    cancelRead();
     conditions = { query: '', year: '', magnitude: '' }; input.value = '';
     renderResults(); focusSearchControl();
   });
@@ -631,18 +679,30 @@ export function createArticleSearch({ articles, getScene, onRead, onOpen, onClos
     prepare,
     get isOpen() { return dialog.open; },
     get animating() { return Boolean(dialogAnimation); },
-    suspend() { openingVersion++; dialog.removeAttribute('aria-busy'); closing = false; cancelDialogAnimation(); dialog.close(); setUnfold(0); setBackdrop(0, isSoft()); },
+    suspend() {
+      readingTrigger = reading?.trigger || document.activeElement;
+      openingVersion++;
+      cancelRead();
+      dialog.removeAttribute('aria-busy');
+      closing = false; cancelDialogAnimation(); dialog.close(); setUnfold(0); setBackdrop(0, isSoft());
+      // A new display cycle would replay the stagger and hide the return target.
+      for (const row of results.children) row.classList.remove('is-entering');
+    },
     resume() {
       if (!session || dialog.open) return;
-      const anchor = readingTrigger?.isConnected ? readingTrigger.getBoundingClientRect() : null;
-      void showDialog(anchor?.width ? { x: anchor.left + anchor.width / 2, y: anchor.top + anchor.height / 2 } : entryOrigin).then(() => {
-        if (session && !closing && dialog.open) (readingTrigger?.isConnected ? readingTrigger : input).focus({ preventScroll: true });
-      });
-      lastMapKey = ''; paintMap();
-      if (conditions.query.trim()) renderResults(true);
-      feedback.textContent = `${results.children.length} 篇文章`;
+      // Measure the actual row or star at its final scale before the first
+      // paint. A closed dialog has no layout, and a delayed focus steals input.
+      setUnfold(1);
+      dialog.showModal();
+      renderResults(true);
+      if (dialog.contains(readingTrigger) && !readingTrigger.closest('[inert], [hidden], :disabled')) {
+        readingTrigger.focus({ preventScroll: true });
+      } else focusSearchControl();
+      const anchor = document.activeElement.getBoundingClientRect();
+      void animateDialog(false, anchor.width
+        ? { x: anchor.left + anchor.width / 2, y: anchor.top + anchor.height / 2 } : entryOrigin);
     },
-    abandon() { openingVersion++; dialog.removeAttribute('aria-busy'); session = false; closing = false; cancelDialogAnimation(); if (dialog.open) dialog.close(); setUnfold(0); setBackdrop(0, isSoft()); },
+    abandon() { openingVersion++; cancelRead(); dialog.removeAttribute('aria-busy'); session = false; closing = false; cancelDialogAnimation(); if (dialog.open) dialog.close(); setUnfold(0); setBackdrop(0, isSoft()); },
     update(now, active) {
       tickDialog(now);
       const hidden = !active || dialog.open;

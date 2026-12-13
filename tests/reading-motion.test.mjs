@@ -100,6 +100,34 @@ test('soft transitions avoid blur and restore scrolling after closing', t => {
   assert.equal(f.scroller.inert, false);
 });
 
+test('the reader changes backdrop styles at the boundaries, not on every frame', t => {
+  const f = fixture(t);
+  f.motion.open();
+  const target = f.backdrop.background;
+  for (const time of [10, 45, 121, 195, 233, 310]) {
+    f.tick(time);
+    assert.equal(f.backdrop.background, target);
+  }
+  f.tick(421);
+  assert.equal(f.backdrop.backdropFilter, 'blur(2.40px)');
+  f.motion.close();
+  const closed = f.backdrop.background;
+  f.tick(510);
+  assert.equal(f.backdrop.background, closed);
+  f.tick(670);
+  assert.equal(f.backdrop.backdropFilter, 'blur(0.00px)');
+});
+
+test('a quickly dismissed opening only rewinds its visible distance', t => {
+  const f = fixture(t);
+  f.motion.open();
+  f.tick(70);
+  f.motion.close();
+  f.tick(175);
+  assert.equal(f.body.dataset.reading, 'closed');
+  assert.equal(f.scroller.inert, false);
+});
+
 test('preview interruption never marks an unfinished reveal as seen', t => {
   const full = fixture(t);
   const first = full.motion.beginApproach(0, 'existing-article');

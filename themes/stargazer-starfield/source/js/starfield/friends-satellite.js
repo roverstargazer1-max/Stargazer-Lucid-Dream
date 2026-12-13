@@ -22,7 +22,7 @@ export function satellitePlacement(camera, width, height) {
 
 export function createFriendsSatellite(entry) {
   let prepared = false;
-  let previous = '';
+  let previous = '', bounds;
   function prepare() {
     if (entry && !prepared) { prepared = true; void prepareImages(entry); }
   }
@@ -31,12 +31,12 @@ export function createFriendsSatellite(entry) {
     update(camera, width, height, visible) {
       if (!entry) return;
       const placement = visible ? satellitePlacement(camera, width, height) : null;
-      entry.hidden = !placement;
+      if (entry.hidden !== !placement) entry.hidden = !placement;
       if (!placement) return;
       prepare();
       const { x, y, size, hitWidth, hitHeight, align } = placement;
       const key = [x, y, size, hitHeight, align].join('|');
-      if (key === previous) return;
+      if (key === previous) return bounds;
       previous = key;
       entry.style.left = `${x}px`;
       entry.style.top = `${y}px`;
@@ -44,6 +44,10 @@ export function createFriendsSatellite(entry) {
       entry.style.height = `${hitHeight}px`;
       entry.style.setProperty('--satellite-size', `${size}px`);
       entry.dataset.align = align;
+      // The link is centred at the projected point. Share its hit area with
+      // star picking without forcing layout immediately after positioning it.
+      bounds = { left: x - hitWidth / 2, right: x + hitWidth / 2, top: y - hitHeight / 2, bottom: y + hitHeight / 2 };
+      return bounds;
     },
   };
 }

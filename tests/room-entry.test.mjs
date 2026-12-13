@@ -57,3 +57,50 @@ test('return starts at the explored camera and continues retreating and turning 
     for (const key of ['x', 'y', 'z', 'pitch', 'zoom']) assert.equal(end[key], home[key]);
   }
 });
+
+test('the system preference takes effect live and the room and sky finish on one frame', async t => {
+  const { JSDOM } = await import('jsdom');
+  const { createRoom } = await import('../themes/stargazer-starfield/source/js/starfield/room-scene.js');
+  const dom = new JSDOM('<main id="world"><canvas id="sky"></canvas></main><section id="room"><div id="room-stage"><button id="window-entry"></button></div></section>');
+  const window = dom.window, preference = new window.EventTarget();
+  preference.matches = true;
+  const previous = {};
+  for (const [name, value] of Object.entries({ window, document: window.document, location: window.location,
+    matchMedia: () => preference, innerWidth: 1200, innerHeight: 800 })) {
+    previous[name] = globalThis[name];
+    globalThis[name] = value;
+  }
+  t.after(() => {
+    window.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+  });
+  const animations = [];
+  window.Element.prototype.animate = function (frames) {
+    animations.push(frames);
+    return { effect: { updateTiming() {} }, finished: Promise.resolve(), cancel() {}, pause() {}, play() {} };
+  };
+  let time, entered = 0, returned = 0;
+  const room = createRoom({
+    onMotion() {}, onEnter: start => { time = start; }, onEntered: () => entered++,
+    onProgress() {}, onReturnStart() {}, onReturnProgress() {}, onReturned: () => returned++,
+  });
+  assert.equal(document.body.dataset.motion, 'soft');
+  room.enter();
+  assert.ok(animations.every(frames => frames.every(key => !key.transform)));
+  room.tick(time + 221);
+  assert.equal(entered, 1);
+  assert.equal(document.body.dataset.room, 'outside');
+  preference.matches = false;
+  preference.dispatchEvent(new window.Event('change'));
+  assert.equal(document.body.dataset.motion, 'full');
+  room.returnHome();
+  assert.equal(document.body.dataset.room, 'returning');
+  preference.matches = true;
+  preference.dispatchEvent(new window.Event('change'));
+  room.tick(time + 5000);
+  assert.equal(returned, 2, 'one initial view and one completed return');
+  assert.equal(document.body.dataset.room, 'inside');
+  assert.equal(document.getElementById('window-entry').disabled, false);
+});

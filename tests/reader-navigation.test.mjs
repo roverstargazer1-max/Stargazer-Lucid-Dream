@@ -43,3 +43,33 @@ test('reader navigation keeps the production canonical under either default them
     assert.equal(canonical.href, 'https://blog.example/');
   }
 });
+
+test('zoom and history restore a paragraph through reflow and keep the two ends pinned', async t => {
+  const { captureReadingPosition, restoreReadingPosition } = await import('../themes/stargazer-starfield/source/js/starfield/reader-navigation.js');
+  const dom = new JSDOM('<main><p>段落</p></main>');
+  t.after(() => dom.window.close());
+  const { document } = dom.window;
+  const scroller = document.querySelector('main'), paragraph = document.querySelector('p');
+  scroller.getBoundingClientRect = () => ({ left: 0, top: 12, width: 700, height: 400 });
+  Object.defineProperties(scroller, { clientHeight: { value: 400 }, scrollHeight: { value: 2400 } });
+  let start = 700, height = 100;
+  paragraph.getBoundingClientRect = () => ({ top: 12 + start - scroller.scrollTop, height });
+  document.elementsFromPoint = () => [paragraph, scroller];
+  scroller.scrollTop = 550;
+  const middle = captureReadingPosition(scroller);
+  start = 1050;
+  height = 200;
+  scroller.scrollTop = 0;
+  restoreReadingPosition(scroller, middle);
+  assert.equal(scroller.scrollTop, 950);
+  paragraph.remove();
+  restoreReadingPosition(scroller, middle);
+  assert.equal(scroller.scrollTop, 550, 'a missing anchor falls back to the saved offset');
+  for (const top of [0, 2000]) {
+    scroller.scrollTop = top;
+    const position = captureReadingPosition(scroller);
+    scroller.scrollTop = 342;
+    restoreReadingPosition(scroller, position);
+    assert.equal(scroller.scrollTop, top);
+  }
+});
