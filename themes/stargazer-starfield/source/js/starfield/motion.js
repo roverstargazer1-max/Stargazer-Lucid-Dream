@@ -215,37 +215,54 @@ export function createStarMotion({ preview, reader, scroller, isSoft, onAnimate 
     backdropFocus = page.fromFocus + (page.toFocus - page.fromFocus) * smooth(t);
     if (t === 1) finishPage();
   }
-  function paintFocus(ctx, point) {
-    if (!point || isSoft() || reader.open || !body.dataset.focus) return;
-    const t = focusProgress, gather = approachFrame(t).gather;
-    const arrival = cue(t, .60, 1), radius = 32 - 17 * gather + arrival * 3;
-    ctx.save(); ctx.translate(point.x, point.y); ctx.rotate(-Math.PI / 4 + gather * .22);
-    ctx.strokeStyle = `rgba(114,219,255,${(.65 - arrival * .46).toFixed(3)})`; ctx.lineWidth = .75;
-    for (const angle of [0, Math.PI]) {
-      ctx.beginPath(); ctx.arc(0, 0, radius, angle + .20, angle + Math.PI * .68); ctx.stroke();
+  function paintFocus(ctx, point, visible = !point?.offscreen) {
+    if (!point || reader.open || preview.hidden) return;
+    const t = isSoft() ? 1 : focusProgress;
+    const arrival = cue(t, .60, 1), gather = approachFrame(t).gather;
+    const radius = 32 - 17 * gather + arrival * 3;
+    if (visible && !isSoft()) {
+      ctx.save(); ctx.translate(point.x, point.y); ctx.rotate(-Math.PI / 4 + gather * .22);
+      ctx.strokeStyle = `rgba(114,219,255,${(.65 - arrival * .46).toFixed(3)})`; ctx.lineWidth = .75;
+      for (const angle of [0, Math.PI]) {
+        ctx.beginPath(); ctx.arc(0, 0, radius, angle + .20, angle + Math.PI * .68); ctx.stroke();
+      }
+      ctx.restore();
     }
-    ctx.restore();
-    if (preview.hidden || t < .22 || body.dataset.focus === 'interrupted') return;
+    const extent = cue(t, .24, .72);
+    if (!extent) return;
     previewRect ??= preview.getBoundingClientRect();
-    const beside = previewRect.left > point.x + 28;
-    const tip = beside ? { x: previewRect.left, y: previewRect.top + previewRect.height * .42 } : { x: previewRect.left + previewRect.width * .5, y: previewRect.top };
-    const extent = cue(t, .24, .72), endY = point.y + (tip.y - point.y) * extent;
-    if (!beside && tip.y < point.y + 34) return;
+    const { left, top, width, height } = previewRect;
+    const right = left + width, bottom = top + height;
+    const beside = point.x < left - 12 || point.x > right + 12;
+    const tip = beside
+      ? { x: point.x < left ? left : right, y: top + height * .42 }
+      : { x: left + width * .5, y: point.y < top + height / 2 ? top : bottom };
+    const dx = tip.x - point.x, dy = tip.y - point.y;
+    const endX = point.x + dx * extent, endY = point.y + dy * extent;
+    const gap = Math.min(visible ? radius + 5 : 3, Math.abs(beside ? dx : dy) * .5);
     ctx.save();
     const gradient = ctx.createLinearGradient(point.x, point.y, tip.x, tip.y);
-    gradient.addColorStop(0, `rgba(114,219,255,${(.32 - arrival * .17) * extent})`);
-    gradient.addColorStop(1, 'rgba(196,217,234,.04)');
-    ctx.strokeStyle = gradient; ctx.lineWidth = .65;
+    gradient.addColorStop(0, `rgba(114,219,255,${(visible ? .32 - arrival * .17 : .48) * extent})`);
+    gradient.addColorStop(1, visible ? 'rgba(196,217,234,.04)' : 'rgba(196,217,234,.14)');
+    ctx.strokeStyle = gradient; ctx.lineWidth = visible ? .65 : .9;
     ctx.beginPath();
     if (beside) {
-      const endX = point.x + (tip.x - point.x) * extent;
-      ctx.moveTo(point.x + radius + 5, point.y);
-      ctx.bezierCurveTo(endX - 50, point.y, endX - 45, endY, endX, endY);
+      const bend = Math.sign(dx) * Math.min(50, Math.abs(dx) * .45);
+      ctx.moveTo(point.x + Math.sign(dx) * gap, point.y);
+      ctx.bezierCurveTo(endX - bend, point.y, endX - bend * .9, endY, endX, endY);
     } else {
-      ctx.moveTo(point.x, point.y + radius + 5);
-      ctx.bezierCurveTo(point.x, endY - 30, tip.x, endY - 25, tip.x, endY);
+      const bend = Math.sign(dy) * Math.min(30, Math.abs(dy) * .45);
+      ctx.moveTo(point.x, point.y + Math.sign(dy) * gap);
+      ctx.bezierCurveTo(point.x, endY - bend, endX, endY - bend * .85, endX, endY);
     }
-    ctx.stroke(); ctx.restore();
+    ctx.stroke();
+    if (point.offscreen) {
+      ctx.translate(point.x, point.y);
+      ctx.rotate(point.angle);
+      ctx.strokeStyle = 'rgba(154,230,255,.86)'; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(-6, -4); ctx.lineTo(0, 0); ctx.lineTo(-6, 4); ctx.stroke();
+    }
+    ctx.restore();
   }
   return {
     beginApproach, setApproach, clearSelection, interrupt, tick, paintFocus,

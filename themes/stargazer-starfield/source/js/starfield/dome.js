@@ -30,11 +30,33 @@ export function domeIntersection(origin, ray, radius = DOME_RADIUS) {
   return { x: origin.x + ray.x * t, y: origin.y + ray.y * t, z: origin.z + ray.z * t };
 }
 
-export function projectDome(point, camera, { cx, cy, focal }) {
+function viewCoordinates(point, camera) {
   const dx = point.x - camera.x, dy = point.y - camera.y, dz = point.z - camera.z;
   const ca = Math.cos(camera.yaw), sa = Math.sin(camera.yaw), cp = Math.cos(camera.pitch), sp = Math.sin(camera.pitch);
   const rx = dx * ca - dz * sa, rz = dx * sa + dz * ca, ry = dy * cp - rz * sp, depth = dy * sp + rz * cp;
+  return { rx, ry, depth };
+}
+
+export function projectDome(point, camera, { cx, cy, focal }) {
+  const { rx, ry, depth } = viewCoordinates(point, camera);
   return depth > 24 ? { x: cx + rx * focal / depth, y: cy - ry * focal / depth, depth, scale: focal / depth } : null;
+}
+
+// Only the selected article gets a guide. Its edge marker is never a hit target.
+export function projectGuide(point, camera, { cx, cy, focal }, width, height) {
+  const { rx, ry, depth } = viewCoordinates(point, camera);
+  if (depth > 24) {
+    const x = cx + rx * focal / depth, y = cy - ry * focal / depth;
+    if (x >= 24 && x <= width - 24 && y >= 24 && y <= height - 24) return { x, y, offscreen: false };
+  }
+  // Clip the bearing before perspective division so the direction doesn't flip
+  // when the star passes behind the camera. At the exact antipode either turn works.
+  const dx = Math.hypot(rx, ry) < 1e-8 ? 1 : rx, dy = -ry;
+  const inset = Math.min(14, width / 4, height / 4);
+  const tx = dx ? ((dx > 0 ? width - inset : inset) - cx) / dx : Infinity;
+  const ty = dy ? ((dy > 0 ? height - inset : inset) - cy) / dy : Infinity;
+  const distance = Math.min(tx, ty);
+  return { x: cx + dx * distance, y: cy + dy * distance, offscreen: true, angle: Math.atan2(dy, dx) };
 }
 
 // A drawing pass projects many points from one camera. Snapshot its rotation

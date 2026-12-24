@@ -1,11 +1,12 @@
-// Run with the local preview on port 4175 and PLAYWRIGHT_MODULE set if needed.
+// Run with the local preview and PLAYWRIGHT_MODULE set if needed.
 import assert from 'node:assert/strict';
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const browser = await chromium.launch({ channel: 'chrome' });
-const article = 'http://127.0.0.1:4175/2026/10/24/设计思路与灵感/';
+const engines = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const engine = process.env.ENGINE || 'chromium';
+const browser = await engines[engine].launch(engine === 'chromium' ? { channel: 'chromium' } : {});
+const article = new URL('2026/10/24/设计思路与灵感/', process.env.STARFIELD_TEST_URL || 'http://127.0.0.1:4175/').href;
 try {
   for (const mobile of [false, true]) {
-    const defaultZoom = mobile ? 100 : 70;
+    const defaultZoom = mobile ? 100 : 85;
     const page = await browser.newPage({
       viewport: mobile ? { width: 390, height: 844 } : { width: 1026, height: 684 },
       hasTouch: mobile, isMobile: mobile, reducedMotion: 'reduce',
@@ -81,6 +82,8 @@ try {
     assert.equal(enlarged.overflow, 0);
     await page.getByRole('button', { name: '恢复默认' }).click();
     assert.equal(await slider.inputValue(), String(defaultZoom));
+    assert.equal(await slider.getAttribute('aria-valuetext'), defaultZoom + '%');
+    assert.equal(await page.evaluate(() => localStorage.getItem('starfield.readerZoomPercent')), String(defaultZoom));
     await slider.press('Escape');
     await page.locator('#close-reader').click();
     await page.waitForFunction(() => !document.querySelector('#reader').open);
