@@ -7,7 +7,7 @@ export function setupReaderZoom(reader, scroller) {
   const value = reader.querySelector('#reader-zoom-value');
   const toggle = reader.querySelector('#reader-zoom-toggle');
   const panel = reader.querySelector('#reader-zoom-panel');
-  const defaultZoom = matchMedia('(pointer: coarse)').matches ? Number(slider.defaultValue) : 70;
+  const defaultZoom = matchMedia('(pointer: coarse)').matches ? Number(slider.defaultValue) : 85;
 
   function apply() {
     reader.style.setProperty('--reader-scale', slider.valueAsNumber / 100);

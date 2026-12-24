@@ -1,7 +1,7 @@
 import { createCommentMeteors } from './comment-meteors.js';
 import { createInteractiveClouds, prepareInteractiveClouds } from './interactive-clouds.js';
 import { createRoom, paintCloudVeil, paintPaintedSky, paintPaintedStar, preparePaintedScene } from './painted.js';
-import { HOME_ELEVATION, MIN_SKY_ZOOM, clamp, domeDestination, direction, domePosition, projectDome, createDomeProjector } from './dome.js';
+import { HOME_ELEVATION, MIN_SKY_ZOOM, clamp, domeDestination, direction, domePosition, projectDome, projectGuide, createDomeProjector } from './dome.js';
 import { createStarMotion, ENTRANCE, entranceFrame, returnFrame, smooth } from './motion.js';
 import { approach, TRAVEL_QUICK, TRAVEL_SCENE } from './tokens.js';
 import { dockTarget } from './experience.js';
@@ -369,7 +369,7 @@ async function start() {
       const targetArticle = articleById.get(travel.targetArticleId);
       if (targetArticle) travel.to = destination(targetArticle, travel.layout);
     }
-    if (selected && phase === 'settled' && !reader.open && article) camera = destination(article);
+    if (selected && phase === 'settled' && !camera.manual && !reader.open && article) camera = destination(article);
     if (roomScene && !roomScene.active && !arrival) limitCamera();
   }
 
@@ -401,8 +401,10 @@ async function start() {
     return skyProjection(width, height, view.zoom || 1);
   }
 
-  function limitCamera() {
+  function limitCamera(manual = false) {
     camera = constrainSkyCamera(camera, width, height);
+    // Keep a manually framed view through resizes and reader history restores.
+    if (manual) camera.manual = true;
   }
 
   function entryFrame(elapsed) {
@@ -621,6 +623,7 @@ async function start() {
     syncMeteors();
     starObstacles.invalidate();
     const isSelected = Boolean(article && selected === article.id);
+    const readable = isSelected && canReadSelection();
     const shouldPreparePreview = isSelected && (animationStarted || !isDirectEntry) && !reader.open && !collectionOpen && !articleSearch?.isOpen;
     preview.hidden = !shouldPreparePreview || !observationReadyIds.has(article.id);
     if (shouldPreparePreview) prepareObservationArticle(article);
@@ -635,12 +638,12 @@ async function start() {
       void prepareImages(preview);
       document.getElementById('preview-title').textContent = article.title;
       readButton.setAttribute('aria-label', `${readError ? '重新加载并阅读' : '进入阅读'}：${article.title}`);
-      status.textContent = phase === 'moving' || phase === 'arriving' ? '正在靠近…' : phase === 'loading' ? '正在加载正文…' : phase === 'settled' ? readError || '点击阅读' : '点星，重新靠近';
+      status.textContent = phase === 'loading' ? '正在加载正文…' : readable ? readError || '点击阅读' : '正在靠近…';
       readDirect.href = localArticleUrl(article).pathname;
     }
     readButton.setAttribute('aria-busy', String(phase === 'loading'));
-    readDirect.hidden = !isSelected || phase !== 'settled' || !readError;
-    readButton.disabled = !isSelected || phase !== 'settled' || reader.open;
+    readDirect.hidden = !readable || !readError;
+    readButton.disabled = !readable || reader.open;
     if (keyboardSelection && keyboardSelection === selected && !readButton.disabled && !preview.hidden) {
       if (document.activeElement === starTargets.get(selected) || document.activeElement === body) {
         readButton.focus({ preventScroll: true });
@@ -718,8 +721,9 @@ async function start() {
   }
 
   async function openReaderFromStar() {
-    if (!article || selected !== article.id || phase !== 'settled' || reader.open) return;
+    if (!article || selected !== article.id || !canReadSelection() || reader.open) return;
     const targetArticle = article;
+    const previousPhase = phase;
     const requestVersion = ++readerRequestVersion;
     readError = '';
     phase = 'loading';
@@ -728,8 +732,9 @@ async function start() {
     try {
       const node = await articleLoader.load(targetArticle);
       if (requestVersion !== readerRequestVersion || selected !== targetArticle.id || phase !== 'loading' || reader.open) return;
-      readingSnapshot = { camera: { ...camera }, selected, articleId: article?.id, phase: 'settled', mode };
-      readerTrigger = starTargets.get(targetArticle.id) || document.activeElement;
+      readingSnapshot = { camera: { ...camera }, selected, articleId: targetArticle.id, phase: previousPhase, mode };
+      const target = starTargets.get(targetArticle.id);
+      readerTrigger = target?.hidden ? readButton : target || document.activeElement;
       readerSlot.replaceChildren(node);
       internalArticleHistory = true;
       history.pushState({ starryView: 'reader', starryArticleId: targetArticle.id, mode }, '', localArticleUrl(targetArticle).pathname);
@@ -737,12 +742,18 @@ async function start() {
       showReader(project(positionOf(targetArticle)));
     } catch (error) {
       if (requestVersion !== readerRequestVersion || selected !== targetArticle.id || phase !== 'loading' || reader.open) return;
-      phase = 'settled';
+      phase = previousPhase;
       readError = error.name === 'TimeoutError' ? '超时，点击重试' : '失败，点击重试';
       updateUI();
       announce(`${readError}，也可以使用直接阅读链接。`);
       console.warn(`Article "${targetArticle.id}" could not be opened.`, error);
     }
+  }
+
+  // An interrupted approach still needs a fresh star tap to dock. Read Me
+  // is an explicit choice and does not depend on the star being in view.
+  function canReadSelection() {
+    return phase === 'settled' || phase === 'selected';
   }
 
   async function openReaderFromCollection(id, trigger) {
@@ -1212,7 +1223,13 @@ async function start() {
         importance: item.importance,
         seconds,
       });
-      if (selected === item.id) starMotion.paintFocus(ctx, point);
+    }
+    if (showStars && selected && !reader.open && !preview.hidden) {
+      // Only real, reachable stars participate in hit testing. The guide can
+      // continue past the viewport or a control without moving the star.
+      const point = visibleStars.get(selected);
+      const guide = point || projectGuide(positionOf(articleById.get(selected)), camera, settings, width, height);
+      starMotion.paintFocus(ctx, guide, Boolean(point));
     }
     commentMeteors.paint(ctx, now, projectStar, width, height);
     paintCloudVeil(ctx, width, height, camera, settings);
@@ -1664,8 +1681,7 @@ async function start() {
         const sensitivity = Math.sqrt(Math.min(camera.zoom, 1 / camera.zoom));
         camera.yaw -= (event.clientX - previous.x) * .003 * sensitivity;
         camera.pitch = clamp(camera.pitch + (event.clientY - previous.y) * .0025 * sensitivity, 0, Math.PI / 2);
-        limitCamera();
-        if (selected) phase = 'selected';
+        limitCamera(true);
       }
     });
     world.addEventListener('pointerdown', (event) => {
@@ -1733,8 +1749,7 @@ async function start() {
         event.preventDefault(); interrupt();
         camera.yaw += event.key === 'ArrowLeft' ? -.09 : event.key === 'ArrowRight' ? .09 : 0;
         camera.pitch = clamp(camera.pitch + (event.key === 'ArrowUp' ? .065 : event.key === 'ArrowDown' ? -.065 : 0), 0, Math.PI / 2);
-        limitCamera();
-        if (selected) phase = 'selected';
+        limitCamera(true);
         updateUI();
         return;
       }
@@ -1746,8 +1761,7 @@ async function start() {
     const distance = clamp((camera.zoom - 1) * 1100, 0, 1200);
     const ray = direction(camera.yaw, camera.pitch, distance);
     camera.x = ray.x; camera.y = ray.y; camera.z = ray.z;
-    limitCamera();
-    if (selected) phase = 'selected';
+    limitCamera(true);
     updateUI();
   }
 

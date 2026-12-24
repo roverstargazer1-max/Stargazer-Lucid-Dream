@@ -42,6 +42,55 @@ test('dragging from an article star pans the sky without selecting or reading it
   assert.deepEqual(activated, []);
 });
 
+test('panning after docking keeps the chosen article readable until a blank tap dismisses it', () => {
+  for (const fromStar of [false, true]) {
+    const { context, fire, canvas, activated } = sky();
+    const article = { id: 'near', title: '随笔' };
+    const requests = [];
+    Object.assign(context, {
+      article, selected: article.id, phase: 'settled', readerRequestVersion: 0, travel: null,
+      starMotion: { interrupt() {}, clearSelection() {} },
+      prepareReaderArt() {},
+      articleLoader: { load(item) { requests.push(item.id); return new Promise(() => {}); } },
+    });
+    install(app, '  function interrupt()', '  async function openReaderFromCollection(', context);
+    fire('pointerdown', fromStar ? 110 : 220, 200, fromStar ? undefined : canvas);
+    fire('pointermove', 315, 250, canvas);
+    context.visibleStars.clear();
+    fire('pointerup', 315, 250, canvas);
+    assert.notEqual(context.camera.yaw, 0);
+    assert.equal(context.phase, 'settled', 'a completed approach stays complete after a pan');
+    assert.deepEqual(activated, []);
+    assert.deepEqual(requests, [], 'releasing a drag is not an article click');
+    context.openReaderFromStar();
+    assert.deepEqual(requests, ['near'], 'Read Me still opens the chosen article outside the viewport');
+    fire('pointerdown', 210, 340, canvas);
+    fire('pointerup', 210, 340, canvas);
+    assert.equal(context.selected, null);
+    assert.equal(context.readerRequestVersion, 2, 'dismissing selection cancels a pending load');
+  }
+});
+
+test('an interrupted approach allows explicit reading without counting as a second star tap', async () => {
+  const { context, fire, canvas } = sky();
+  const article = { id: 'near' };
+  Object.assign(context, {
+    article, selected: article.id, phase: 'moving', travel: {}, readerRequestVersion: 0,
+    starMotion: { interrupt() {} }, prepareReaderArt() {}, announce() {},
+    articleLoader: { load: async () => { throw new Error('offline'); } },
+    console: { warn() {} },
+  });
+  install(app, '  function interrupt()', '  async function openReaderFromCollection(', context);
+  fire('pointerdown', 210, 220, canvas);
+  fire('pointermove', 240, 220, canvas);
+  fire('pointerup', 240, 220, canvas);
+  assert.equal(context.travel, null);
+  assert.equal(context.phase, 'selected');
+  await context.openReaderFromStar();
+  assert.match(context.readError, /重试/);
+  assert.equal(context.phase, 'selected', 'a failed Read Me request must not complete the approach');
+});
+
 test('a sky tap resolves overlapping stars by distance rather than source order', () => {
   const { fire, canvas, activated } = sky();
   fire('pointerdown', 110, 200, canvas);

@@ -141,3 +141,43 @@ test('preview interruption never marks an unfinished reveal as seen', t => {
   assert.equal(full.preview.attributes.has('aria-busy'), false);
   assert.ok(full.preview.effects.every(effect => effect.cancelled));
 });
+
+for (const soft of [false, true]) {
+  test(`the chosen article keeps its guide on every side of the panel (soft: ${soft})`, t => {
+    const { motion, preview, reader, tick } = fixture(t, soft);
+    const curves = [], angles = [], rings = [];
+    const ctx = {
+      save() {}, restore() {}, translate() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+      rotate: angle => angles.push(angle), arc: () => rings.push(true),
+      createLinearGradient: () => ({ addColorStop() {} }),
+      bezierCurveTo: (...coords) => curves.push(coords),
+    };
+    const duration = motion.beginApproach(0, 'article');
+    motion.setApproach(1);
+    tick(duration);
+    motion.paintFocus(ctx, { x: 500, y: 300 });
+    assert.equal(curves.length, 1);
+    const initialRings = rings.length;
+    for (const [x, y, angle] of [[14, 300, Math.PI], [1186, 300, 0], [850, 14, -Math.PI / 2], [850, 586, Math.PI / 2]]) {
+      motion.paintFocus(ctx, { x, y, offscreen: true, angle });
+      assert.equal(angles.at(-1), angle);
+    }
+    assert.equal(rings.length, initialRings, 'no article ring at a screen edge');
+    assert.equal(curves.length, 5);
+    assert.equal(curves[1][4], 700);
+    assert.equal(curves[2][4], 1000);
+    assert.equal(curves[3][5], 200);
+    assert.equal(curves[4][5], 360);
+    motion.interrupt();
+    motion.paintFocus(ctx, { x: 850, y: 420 });
+    assert.equal(curves.length, 6);
+    assert.ok(curves.flat().every(Number.isFinite));
+    reader.open = true;
+    motion.paintFocus(ctx, { x: 500, y: 300 });
+    reader.open = false;
+    preview.hidden = true;
+    motion.clearSelection();
+    motion.paintFocus(ctx, { x: 500, y: 300 });
+    assert.equal(curves.length, 6, 'hide the guide while reading or when the panel is dismissed');
+  });
+}
